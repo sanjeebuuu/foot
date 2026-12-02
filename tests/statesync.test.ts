@@ -41,6 +41,7 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
         diveDir: 0,
         diveCooldown: 0,
         gkHoldTimer: 0,
+        activeBuff: null,
       },
       {
         id: 'p2',
@@ -65,6 +66,7 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
         diveDir: 0,
         diveCooldown: 0,
         gkHoldTimer: 0,
+        activeBuff: null,
       },
     ],
     ball: {
@@ -81,6 +83,7 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
       ownerId: null,
       lastTouchTeam: null,
     },
+    powerups: [],
   };
 }
 

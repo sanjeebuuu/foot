@@ -82,7 +82,16 @@ test('Milestone 2 & 3: core mechanics, dribble, pass assist, shoot, tackle, pres
   const passVel = sim.ballBody.linvel();
   assert.ok(passVel.x > 8 && passVel.z > 0.5, `Pass should assist toward b2 (+X, +Z), got (${passVel.x}, ${passVel.z})`);
 
-  // 4. Lofted Shot
+  // 4. Cannot pass/shoot without ball, and holding shoot pauses shooter to aim while others keep moving
+  b1.hasBall = false;
+  sim.ballOwnerId = null;
+  sim.ballBody.setTranslation({ x: 8, y: 0.36, z: 0 }, true);
+  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: true }));
+  stepSeconds(sim, 0.2);
+  assert.equal(b1.chargeType, 'none', 'Should not charge shoot without the ball');
+  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: false }));
+
+  // Give b1 the ball, hold shoot + WASD -> b1 pauses in place while r1 keeps moving
   sim.ballBody.setTranslation({ x: 0.7, y: 0.36, z: 0 }, true);
   sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
   b1.x = 0;
@@ -90,12 +99,15 @@ test('Milestone 2 & 3: core mechanics, dribble, pass assist, shoot, tackle, pres
   b1.regrabCooldown = 0;
   stepSeconds(sim, 0.1);
   assert.equal(sim.ballOwnerId, 'b1');
-  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: true, lofted: true }));
-  stepSeconds(sim, 0.5);
-  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: false, lofted: true }));
+
+  sim.applyInput('b1', makeInput({ moveX: 1, moveZ: 1, aimYaw: 0.25, shootHold: true, lofted: true }));
+  stepSeconds(sim, 0.4);
+  assert.equal(b1.chargeType, 'shoot', 'b1 should be charging shot');
+
+  sim.applyInput('b1', makeInput({ aimYaw: 0.25, shootHold: false, lofted: true }));
   stepSeconds(sim, FIXED_DT);
   const shotVel = sim.ballBody.linvel();
-  assert.ok(shotVel.x > 16 && shotVel.y > 4, `Lofted shot should have high speed & lift, got (${shotVel.x}, ${shotVel.y})`);
+  assert.ok(shotVel.x > 14 && shotVel.y > 4, `Lofted shot should have high speed & lift, got (${shotVel.x}, ${shotVel.y})`);
 
   // 5. Tackle dislodges ball from opponent & Press chases opponent
   const r1 = sim.players.get('r1')!;

@@ -134,8 +134,9 @@ export class BotController {
     const dx = targetX - p.x;
     const dz = targetZ - p.z;
     const dist = Math.hypot(dx, dz);
-    const moveX = dist > 0.35 ? dx / dist : 0;
-    const moveZ = dist > 0.35 ? dz / dist : 0;
+    const scale = dist > 0.15 ? Math.min(1, dist / 1.5) : 0;
+    const moveX = dist > 0.001 ? (dx / dist) * scale : 0;
+    const moveZ = dist > 0.001 ? (dz / dist) * scale : 0;
 
     return this.baseInput(mem.seq, moveX, moveZ, faceOutYaw, {
       sprint: dist > 2.5 && p.stamina > 30,

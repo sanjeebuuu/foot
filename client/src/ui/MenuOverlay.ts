@@ -6,6 +6,7 @@ export interface MenuCallbacks {
   onCreatePrivate: (name: string, mode: MatchMode) => void;
   onJoinCode: (name: string, code: string) => void;
   onPractice: (name: string, mode: MatchMode) => void;
+  onSoloPractice: (name: string) => void;
   onReconnect: (info: SavedReconnectInfo) => void;
   onSelectSlot: (team: Team, role: Role) => void;
   onToggleReady: (ready: boolean) => void;
@@ -62,6 +63,7 @@ export class MenuOverlay {
           <button class="btn primary" id="btn-quick-play" type="button">Quick Play</button>
           <button class="btn secondary" id="btn-create-private" type="button">Create Private Room</button>
           <button class="btn ghost" id="btn-practice" type="button">Offline Practice (vs Bots)</button>
+          <button class="btn ghost" id="btn-solo-practice" type="button">Solo Practice (Dribble &amp; Shoot)</button>
         </div>
 
         <div class="join-row">
@@ -170,6 +172,11 @@ export class MenuOverlay {
     this.root.querySelector('#btn-practice')?.addEventListener('click', () => {
       this.clearError();
       this.callbacks.onPractice(getName(), this.selectedMode);
+    });
+
+    this.root.querySelector('#btn-solo-practice')?.addEventListener('click', () => {
+      this.clearError();
+      this.callbacks.onSoloPractice(getName());
     });
 
     this.reconnectBtn.addEventListener('click', () => {

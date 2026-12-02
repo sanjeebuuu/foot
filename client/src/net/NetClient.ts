@@ -33,6 +33,7 @@ export interface SavedReconnectInfo {
 export class NetClient {
   private ws: WebSocket | null = null;
   private pingTimer: number | null = null;
+  private pendingQueue: ClientMessage[] = [];
   public playerId: string | null = null;
   public roomCode: string | null = null;
   public isConnected = false;
@@ -54,6 +55,10 @@ export class NetClient {
     ws.addEventListener('open', () => {
       this.isConnected = true;
       this.callbacks.onStatusChange(true);
+      while (this.pendingQueue.length > 0) {
+        const queued = this.pendingQueue.shift()!;
+        ws.send(JSON.stringify(queued));
+      }
       this.send({ type: 'ping', clientTime: performance.now() });
 
       if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
@@ -209,6 +214,15 @@ export class NetClient {
   private send(msg: ClientMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
+    } else if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
+      if (msg.type !== 'input' && msg.type !== 'ping') {
+        this.pendingQueue.push(msg);
+      }
+    } else {
+      if (msg.type !== 'input' && msg.type !== 'ping') {
+        this.callbacks.onError('Not connected to server. Make sure the server is running (npm start or npm run dev).');
+        this.connect();
+      }
     }
   }
 }

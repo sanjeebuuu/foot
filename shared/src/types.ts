@@ -2,6 +2,14 @@ export type Team = 'blue' | 'red';
 export type Role = 'keeper' | 'outfield';
 export type MatchMode = '2v2' | '3v3' | '4v4';
 export type DiveDirection = 0 | 1 | 2 | 3; // 0=none, 1=left, 2=right, 3=up
+export type PowerupType = 'speed' | 'power_shot' | 'freeze_grief' | 'magnet_grief';
+
+export interface PowerupOrb {
+  id: string;
+  type: PowerupType;
+  x: number;
+  z: number;
+}
 
 export type MatchPhase =
   | 'lobby'
@@ -61,6 +69,7 @@ export interface PlayerSnapshot {
   diveDir: DiveDirection;
   diveCooldown: number;
   gkHoldTimer: number;
+  activeBuff: PowerupType | null;
 }
 
 export interface BallSnapshot {
@@ -92,6 +101,7 @@ export interface MatchSnapshot {
   winner: Team | null;
   players: PlayerSnapshot[];
   ball: BallSnapshot;
+  powerups: PowerupOrb[];
 }
 
 export interface LobbySlot {

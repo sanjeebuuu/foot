@@ -68,6 +68,8 @@ import type {
   MatchSnapshot,
   PlayerInput,
   PlayerSnapshot,
+  PowerupOrb,
+  PowerupType,
   Role,
   Team,
 } from './types.js';
@@ -106,6 +108,8 @@ export interface SimPlayer {
   diveDirZ: number;
   diveCooldown: number;
   gkHoldTimer: number;
+  activeBuff: PowerupType | null;
+  buffTimer: number;
   lastSeq: number;
   latestInput: PlayerInput;
 }
@@ -197,6 +201,10 @@ export class MatchSimulation {
   public lastTouchPlayerId: string | null = null;
   public lastTouchTeam: Team | null = null;
 
+  public powerups: PowerupOrb[] = [];
+  private powerupSpawnTimer = 6.0;
+  private nextPowerupId = 1;
+
   private events: SimEvent[] = [];
 
   constructor(RAPIER: RapierModule, initialPlayers: PlayerSpawnConfig[], firstToGoals = 0) {
@@ -263,6 +271,8 @@ export class MatchSimulation {
         diveDirZ: 0,
         diveCooldown: 0,
         gkHoldTimer: 0,
+        activeBuff: null,
+        buffTimer: 0,
         lastSeq: 0,
         latestInput: { ...DEFAULT_INPUT, aimYaw: spawn.yaw },
       });
@@ -329,6 +339,8 @@ export class MatchSimulation {
       p.diveTimer = 0;
       p.diveCooldown = 0;
       p.gkHoldTimer = 0;
+      p.activeBuff = null;
+      p.buffTimer = 0;
     }
 
     if (freeze) {
@@ -409,9 +421,10 @@ export class MatchSimulation {
     // Player-to-player soft separation
     this.resolvePlayerCollisions();
 
-    // Dribble / loose ball interactions
+    // Dribble / loose ball interactions & powerups
     if (canMovePlayers) {
       this.stepBallInteraction(dt);
+      this.stepPowerups(dt);
     }
 
     // Step Rapier physics
@@ -431,10 +444,14 @@ export class MatchSimulation {
   private stepPlayer(p: SimPlayer, dt: number, canAct: boolean): void {
     const inp = p.latestInput;
 
-    // Tick cooldowns
+    // Tick cooldowns & active buffs
     if (p.regrabCooldown > 0) p.regrabCooldown = Math.max(0, p.regrabCooldown - dt);
     if (p.tackleCooldown > 0) p.tackleCooldown = Math.max(0, p.tackleCooldown - dt);
     if (p.diveCooldown > 0) p.diveCooldown = Math.max(0, p.diveCooldown - dt);
+    if (p.buffTimer > 0) {
+      p.buffTimer = Math.max(0, p.buffTimer - dt);
+      if (p.buffTimer === 0) p.activeBuff = null;
+    }
 
     if (!canAct) {
       p.vx = 0;
@@ -554,7 +571,11 @@ export class MatchSimulation {
     }
 
     const wantsSprint = !pressing && inp.sprint && moveMag > 0.1;
-    if (wantsSprint && (p.sprinting ? p.stamina > 0.5 : p.stamina >= STAMINA_MIN_SPRINT)) {
+    const hasSpeedBuff = p.activeBuff === 'speed';
+    if (hasSpeedBuff) {
+      p.sprinting = wantsSprint;
+      p.stamina = MAX_STAMINA;
+    } else if (wantsSprint && (p.sprinting ? p.stamina > 0.5 : p.stamina >= STAMINA_MIN_SPRINT)) {
       p.sprinting = true;
       p.stamina = Math.max(0, p.stamina - STAMINA_DRAIN_SPRINT * dt);
     } else if (pressing) {
@@ -565,7 +586,8 @@ export class MatchSimulation {
       p.stamina = Math.min(MAX_STAMINA, p.stamina + STAMINA_REGEN_RATE * dt);
     }
 
-    const speed = pressing ? PRESS_SPEED : p.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const baseSpeed = pressing ? PRESS_SPEED : p.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const speed = hasSpeedBuff ? baseSpeed * 1.38 : baseSpeed;
     const hasInput = pressing || moveMag > 0.05;
     const targetVx = hasInput ? moveX * speed : 0;
     const targetVz = hasInput ? moveZ * speed : 0;
@@ -583,11 +605,15 @@ export class MatchSimulation {
     p.vz = clamped.vz;
 
     // Turning & sharp turn dribble-loss check
-    const desiredYaw = hasInput
-      ? Math.atan2(p.vz, p.vx)
-      : p.hasBall
-        ? inp.aimYaw
-        : p.yaw;
+    const bp = this.ballBody.translation();
+    const desiredYaw =
+      p.role === 'keeper' && !p.hasBall
+        ? Math.atan2(bp.z - p.z, bp.x - p.x)
+        : hasInput
+          ? Math.atan2(p.vz, p.vx)
+          : p.hasBall
+            ? inp.aimYaw
+            : p.yaw;
     const turnRate = p.sprinting ? TURN_RATE_SPRINT : TURN_RATE_WALK;
     const diff = angleDiff(p.yaw, desiredYaw);
     const maxTurn = turnRate * dt;
@@ -616,7 +642,14 @@ export class MatchSimulation {
       return;
     }
 
-    const canKick = p.hasBall || this.isWithinKickRange(p);
+    // Must have the ball with us to pass or shoot
+    if (!p.hasBall) {
+      p.chargeType = 'none';
+      p.chargeTime = 0;
+      p.prevPassHold = inp.passHold;
+      p.prevShootHold = inp.shootHold;
+      return;
+    }
 
     // Start charging shoot
     if (inp.shootHold) {
@@ -628,10 +661,8 @@ export class MatchSimulation {
       p.chargeLofted = inp.lofted;
     } else if (p.chargeType === 'shoot') {
       // Released shoot!
-      if (canKick) {
-        const ratio = Math.min(1, p.chargeTime / SHOOT_CHARGE_TIME);
-        this.executeShot(p, ratio, p.chargeLofted || inp.lofted, inp.aimYaw);
-      }
+      const ratio = Math.min(1, p.chargeTime / SHOOT_CHARGE_TIME);
+      this.executeShot(p, ratio, p.chargeLofted || inp.lofted, inp.aimYaw);
       p.chargeType = 'none';
       p.chargeTime = 0;
     } else if (inp.passHold) {
@@ -642,10 +673,8 @@ export class MatchSimulation {
       p.chargeTime = Math.min(PASS_CHARGE_TIME, p.chargeTime + dt);
     } else if (p.chargeType === 'pass') {
       // Released pass!
-      if (canKick) {
-        const ratio = Math.min(1, p.chargeTime / PASS_CHARGE_TIME);
-        this.executePass(p, ratio, inp.aimYaw);
-      }
+      const ratio = Math.min(1, p.chargeTime / PASS_CHARGE_TIME);
+      this.executePass(p, ratio, inp.aimYaw);
       p.chargeType = 'none';
       p.chargeTime = 0;
     }
@@ -709,8 +738,14 @@ export class MatchSimulation {
   private executeShot(p: SimPlayer, chargeRatio: number, lofted: boolean, aimYaw: number): void {
     const dirX = Math.cos(aimYaw);
     const dirZ = Math.sin(aimYaw);
-    const power = SHOOT_MIN_POWER + (SHOOT_MAX_POWER - SHOOT_MIN_POWER) * chargeRatio;
-    const vy = (lofted ? SHOOT_LOFTED_LIFT : SHOOT_DEFAULT_LIFT) * (0.55 + 0.45 * chargeRatio);
+    const curved = Math.pow(Math.max(0, Math.min(1, chargeRatio)), 1.15);
+    let power = SHOOT_MIN_POWER + (SHOOT_MAX_POWER - SHOOT_MIN_POWER) * curved;
+    if (p.activeBuff === 'power_shot') {
+      power *= 1.45;
+      p.activeBuff = null;
+      p.buffTimer = 0;
+    }
+    const vy = (lofted ? SHOOT_LOFTED_LIFT : SHOOT_DEFAULT_LIFT) * (0.5 + 0.5 * curved);
 
     this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw);
     this.events.push({ type: 'kick', playerId: p.id, team: p.team, power });
@@ -971,7 +1006,7 @@ export class MatchSimulation {
       const dy = bp.y - (p.y + 0.9);
       const dz = bp.z - p.z;
       const dist3D = Math.hypot(dx, dy, dz);
-      const catchReach = p.diveTimer > 0 ? GK_CATCH_RADIUS * 1.25 : GK_CATCH_RADIUS;
+      const catchReach = p.diveTimer > 0 ? GK_CATCH_RADIUS * 1.3 : GK_CATCH_RADIUS;
 
       if (dist3D <= catchReach) {
         // Keeper catches or deflects!
@@ -1124,6 +1159,7 @@ export class MatchSimulation {
         diveDir: p.diveDir,
         diveCooldown: p.diveCooldown,
         gkHoldTimer: p.gkHoldTimer,
+        activeBuff: p.activeBuff,
       });
     }
 
@@ -1156,6 +1192,65 @@ export class MatchSimulation {
       winner: this.winner,
       players,
       ball,
+      powerups: this.powerups,
     };
+  }
+
+  private stepPowerups(dt: number): void {
+    this.powerupSpawnTimer -= dt;
+    if (this.powerupSpawnTimer <= 0 && this.powerups.length < 2) {
+      this.powerupSpawnTimer = 10.0;
+      const types: PowerupType[] = ['speed', 'power_shot', 'freeze_grief', 'magnet_grief'];
+      const type = types[Math.floor(Math.random() * types.length)]!;
+      const x = (Math.random() * 2 - 1) * (PITCH_HALF_LENGTH - 7);
+      const z = (Math.random() * 2 - 1) * (PITCH_HALF_WIDTH - 4);
+      this.powerups.push({ id: `pu-${this.nextPowerupId++}`, type, x, z });
+    }
+
+    for (let i = this.powerups.length - 1; i >= 0; i--) {
+      const orb = this.powerups[i]!;
+      for (const p of this.players.values()) {
+        if (p.role === 'keeper') continue;
+        if (Math.hypot(p.x - orb.x, p.z - orb.z) <= 1.45) {
+          this.applyPowerup(p, orb.type);
+          this.powerups.splice(i, 1);
+          break;
+        }
+      }
+    }
+  }
+
+  private applyPowerup(picker: SimPlayer, type: PowerupType): void {
+    if (type === 'speed') {
+      picker.activeBuff = 'speed';
+      picker.buffTimer = 6.0;
+      picker.stamina = MAX_STAMINA;
+    } else if (type === 'power_shot') {
+      picker.activeBuff = 'power_shot';
+      picker.buffTimer = 10.0;
+    } else if (type === 'freeze_grief') {
+      for (const opp of this.players.values()) {
+        if (opp.team === picker.team) continue;
+        if (Math.hypot(opp.x - picker.x, opp.z - picker.z) <= 12.0) {
+          opp.recoveryTimer = Math.max(opp.recoveryTimer, 2.0);
+          opp.vx = 0;
+          opp.vz = 0;
+        }
+      }
+    } else if (type === 'magnet_grief') {
+      if (this.ballOwnerId && this.ballOwnerId !== picker.id) {
+        const owner = this.players.get(this.ballOwnerId);
+        if (owner && owner.team !== picker.team) {
+          owner.hasBall = false;
+          owner.regrabCooldown = 0.6;
+          this.ballOwnerId = null;
+        }
+      }
+      const bp = this.ballBody.translation();
+      const dx = picker.x - bp.x;
+      const dz = picker.z - bp.z;
+      const d = Math.hypot(dx, dz) || 1;
+      this.ballBody.setLinvel({ x: (dx / d) * 14, y: 1.5, z: (dz / d) * 14 }, true);
+    }
   }
 }

@@ -12,7 +12,7 @@ import {
   RoomStateInfo,
 } from '@football/shared';
 import { buildPitchScene } from './scene/PitchBuilder';
-import { createPlayerVisual, drawNameplate, PlayerVisual } from './scene/PlayerMesh';
+import { animatePlayerVisual, createPlayerVisual, drawNameplate, PlayerVisual } from './scene/PlayerMesh';
 import { InputManager } from './input/InputManager';
 import { Hud } from './ui/Hud';
 import { MenuOverlay } from './ui/MenuOverlay';
@@ -97,12 +97,51 @@ async function main(): Promise<void> {
   });
 
   const visuals = new Map<string, { vis: PlayerVisual; lastName: string }>();
+  const powerupMeshes = new Map<string, THREE.Mesh>();
+  const powerupGeo = new THREE.OctahedronGeometry(0.42, 0);
+  const powerupColors: Record<string, number> = {
+    speed: 0x06b6d4,
+    power_shot: 0xf97316,
+    freeze_grief: 0x38bdf8,
+    magnet_grief: 0xa855f7,
+  };
+
+  const syncPowerups = (orbs: MatchSnapshot['powerups'], timeSec: number): void => {
+    for (const [id, mesh] of powerupMeshes.entries()) {
+      if (!orbs.some((o) => o.id === id)) {
+        scene.remove(mesh);
+        powerupMeshes.delete(id);
+      }
+    }
+    for (let i = 0; i < orbs.length; i++) {
+      const orb = orbs[i]!;
+      let mesh = powerupMeshes.get(orb.id);
+      if (!mesh) {
+        const mat = new THREE.MeshStandardMaterial({
+          color: powerupColors[orb.type] ?? 0xfacc15,
+          emissive: powerupColors[orb.type] ?? 0xfacc15,
+          emissiveIntensity: 0.45,
+          roughness: 0.25,
+          flatShading: true,
+        });
+        mesh = new THREE.Mesh(powerupGeo, mat);
+        scene.add(mesh);
+        powerupMeshes.set(orb.id, mesh);
+      }
+      mesh.position.set(orb.x, 0.75 + Math.sin(timeSec * 3.2 + i) * 0.16, orb.z);
+      mesh.rotation.y = timeSec * 2.2;
+    }
+  };
 
   const clearVisuals = (): void => {
     for (const entry of visuals.values()) {
       scene.remove(entry.vis.group);
     }
     visuals.clear();
+    for (const mesh of powerupMeshes.values()) {
+      scene.remove(mesh);
+    }
+    powerupMeshes.clear();
   };
 
   const updatePlayerVisual = (
@@ -110,7 +149,8 @@ async function main(): Promise<void> {
     x: number,
     y: number,
     z: number,
-    yaw: number
+    yaw: number,
+    timeSec: number
   ): void => {
     let entry = visuals.get(p.id);
     if (!entry) {
@@ -126,16 +166,7 @@ async function main(): Promise<void> {
     const vis = entry.vis;
     vis.group.position.set(x, y, z);
     vis.group.rotation.y = -yaw;
-
-    if (p.diveTimer > 0) {
-      vis.bodyMesh.rotation.x = 0.55;
-    } else if (p.tackleTimer > 0) {
-      vis.bodyMesh.rotation.x = 0.4;
-    } else if (p.recoveryTimer > 0) {
-      vis.bodyMesh.rotation.x = -0.25;
-    } else {
-      vis.bodyMesh.rotation.x = 0;
-    }
+    animatePlayerVisual(vis, p, timeSec, p.id === localId, input.getAimYaw());
   };
 
   let menu!: MenuOverlay;
@@ -244,6 +275,25 @@ async function main(): Promise<void> {
     sfx.playWhistle();
   };
 
+  const startSoloPractice = (name: string): void => {
+    appMode = 'offline';
+    localId = 'local-player';
+    postMatchShown = false;
+    clearVisuals();
+    offlineSim = new MatchSimulation(RAPIER, [
+      { id: 'local-player', name, team: 'blue', role: 'outfield', isBot: false },
+      { id: 'red-gk', name: 'Red GK', team: 'red', role: 'keeper', isBot: true },
+    ]);
+    offlineBots = new BotController();
+    input.setAimYaw(0);
+    input.setEnabled(true);
+    menu.hide();
+    hud.setVisible(true);
+    hud.setPing(null);
+    sfx.unlock();
+    sfx.playWhistle();
+  };
+
   menu = new MenuOverlay(uiRoot, {
     onQuickPlay: (name, mode) => {
       sfx.unlock();
@@ -259,6 +309,9 @@ async function main(): Promise<void> {
     },
     onPractice: (name, mode) => {
       startPracticeMatch(name, mode);
+    },
+    onSoloPractice: (name) => {
+      startSoloPractice(name);
     },
     onReconnect: (info) => {
       sfx.unlock();
@@ -342,10 +395,12 @@ async function main(): Promise<void> {
       }
 
       const snap = offlineSim.getSnapshot(now);
+      const timeSec = now * 0.001;
       for (let i = 0; i < snap.players.length; i++) {
         const p = snap.players[i]!;
-        updatePlayerVisual(p, p.x, p.y, p.z, p.yaw);
+        updatePlayerVisual(p, p.x, p.y, p.z, p.yaw, timeSec);
       }
+      syncPowerups(snap.powerups, timeSec);
       ballMesh.position.set(snap.ball.x, snap.ball.y, snap.ball.z);
       ballMesh.quaternion.set(snap.ball.qx, snap.ball.qy, snap.ball.qz, snap.ball.qw);
 
@@ -371,6 +426,7 @@ async function main(): Promise<void> {
         accumulator -= FIXED_DT;
       }
 
+      const timeSec = now * 0.001;
       const snap = stateSync.sampleInterpolated(
         ballPosScratch,
         ballQuatScratch,
@@ -382,16 +438,18 @@ async function main(): Promise<void> {
                 localRenderScratch.x,
                 localRenderScratch.y,
                 localRenderScratch.z,
-                localRenderScratch.yaw
+                localRenderScratch.yaw,
+                timeSec
               );
               return;
             }
           }
-          updatePlayerVisual(p, ix, iy, iz, iyaw);
+          updatePlayerVisual(p, ix, iy, iz, iyaw, timeSec);
         }
       );
 
       if (snap) {
+        syncPowerups(snap.powerups, timeSec);
         ballMesh.position.copy(ballPosScratch);
         ballMesh.quaternion.copy(ballQuatScratch);
         const localPlayer = snap.players.find((p) => p.id === localId);
@@ -439,8 +497,8 @@ async function main(): Promise<void> {
       const backDist = 6.2;
       targetCamPos.set(px - Math.cos(aimYaw) * backDist, 3.2, pz - Math.sin(aimYaw) * backDist);
       targetCamLook.set(px + Math.cos(aimYaw) * 4.5, 1.2, pz + Math.sin(aimYaw) * 4.5);
-      camPos.lerp(targetCamPos, 0.16);
-      camLook.lerp(targetCamLook, 0.2);
+      camPos.copy(targetCamPos);
+      camLook.copy(targetCamLook);
     }
     camera.position.copy(camPos);
     camera.lookAt(camLook);

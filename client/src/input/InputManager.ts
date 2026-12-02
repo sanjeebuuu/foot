@@ -140,6 +140,11 @@ export class InputManager {
       if (e.code === 'Digit1') this.pendingDive = 1;
       if (e.code === 'Digit2') this.pendingDive = 2;
       if (e.code === 'Digit3') this.pendingDive = 3;
+      if (e.code === 'Space' && (this.keys.has('KeyA') || this.keys.has('ArrowLeft'))) {
+        this.pendingDive = 1;
+      } else if (e.code === 'Space' && (this.keys.has('KeyD') || this.keys.has('ArrowRight'))) {
+        this.pendingDive = 3;
+      }
       if (e.code === 'KeyC') this.onCamToggle?.();
     }
   };

@@ -81,12 +81,12 @@ export const TACKLE_STUN_VICTIM = 0.45;
 export const PRESS_MAX_DIST = 12.0;
 
 // Goalkeeper
-export const GK_DIVE_COOLDOWN = 1.5;
-export const GK_DIVE_DURATION = 0.42;
-export const GK_DIVE_SPEED = 13.5;
-export const GK_DIVE_UP_VY = 6.2;
-export const GK_GETUP_DURATION = 0.5;
-export const GK_CATCH_RADIUS = 1.55;
+export const GK_DIVE_COOLDOWN = 1.1;
+export const GK_DIVE_DURATION = 0.44;
+export const GK_DIVE_SPEED = 14.5;
+export const GK_DIVE_UP_VY = 6.8;
+export const GK_GETUP_DURATION = 0.38;
+export const GK_CATCH_RADIUS = 1.85;
 export const GK_HOLD_MAX_TIME = 4.0;
 export const GK_PUNT_POWER = 27.0;
 export const GK_PUNT_LIFT = 9.5;
