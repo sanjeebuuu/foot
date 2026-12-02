@@ -1,0 +1,1161 @@
+import type RAPIER_NS from '@dimforge/rapier3d-compat';
+import {
+  BALL_RADIUS,
+  DRIBBLE_DROP_SHARP_TURN_RAD,
+  DRIBBLE_OFFSET_DIST,
+  DRIBBLE_PICKUP_DIST,
+  DRIBBLE_PICKUP_MAX_BALL_HEIGHT,
+  DRIBBLE_PICKUP_MAX_BALL_SPEED,
+  DRIBBLE_REGRAB_COOLDOWN,
+  GK_CATCH_RADIUS,
+  GK_DIVE_COOLDOWN,
+  GK_DIVE_DURATION,
+  GK_DIVE_SPEED,
+  GK_DIVE_UP_VY,
+  GK_GETUP_DURATION,
+  GK_HOLD_MAX_TIME,
+  GK_PUNT_LIFT,
+  GK_PUNT_POWER,
+  GK_THROW_POWER,
+  GOAL_CELEBRATION_SECONDS,
+  KICKOFF_FREEZE_SECONDS,
+  MATCH_DURATION_SECONDS,
+  MAX_STAMINA,
+  PASS_ASSIST_CONE_RAD,
+  PASS_ASSIST_MAX_DIST,
+  PASS_CHARGE_TIME,
+  PASS_MAX_POWER,
+  PASS_MIN_POWER,
+  PITCH_HALF_LENGTH,
+  PITCH_HALF_WIDTH,
+  PLAYER_RADIUS,
+  PRESS_MAX_DIST,
+  PRESS_SPEED,
+  SHOOT_CHARGE_TIME,
+  SHOOT_DEFAULT_LIFT,
+  SHOOT_LOFTED_LIFT,
+  SHOOT_MAX_POWER,
+  SHOOT_MIN_POWER,
+  SPRINT_SPEED,
+  STAMINA_DRAIN_PRESS,
+  STAMINA_DRAIN_SPRINT,
+  STAMINA_MIN_SPRINT,
+  STAMINA_REGEN_RATE,
+  TACKLE_COOLDOWN,
+  TACKLE_LUNGE_DURATION,
+  TACKLE_LUNGE_SPEED,
+  TACKLE_REACH,
+  TACKLE_RECOVERY_BEHIND,
+  TACKLE_RECOVERY_HIT,
+  TACKLE_RECOVERY_MISS,
+  TACKLE_STUN_VICTIM,
+  TURN_RATE_SPRINT,
+  TURN_RATE_WALK,
+  WALK_SPEED,
+} from './constants.js';
+import {
+  accelerate2D,
+  angleDiff,
+  checkGoalScored,
+  clampPlayerToBounds,
+  createPitchWorld,
+  RapierModule,
+} from './physics.js';
+import type {
+  BallSnapshot,
+  DiveDirection,
+  MatchPhase,
+  MatchSnapshot,
+  PlayerInput,
+  PlayerSnapshot,
+  Role,
+  Team,
+} from './types.js';
+
+export interface SimPlayer {
+  id: string;
+  name: string;
+  team: Team;
+  role: Role;
+  isBot: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  stamina: number;
+  sprinting: boolean;
+  hasBall: boolean;
+  regrabCooldown: number;
+  chargeType: 'none' | 'pass' | 'shoot';
+  chargeTime: number;
+  chargeLofted: boolean;
+  prevPassHold: boolean;
+  prevShootHold: boolean;
+  tackleTimer: number;
+  tackleDirX: number;
+  tackleDirZ: number;
+  tackleHit: boolean;
+  tackleCooldown: number;
+  recoveryTimer: number;
+  diveTimer: number;
+  diveDir: DiveDirection;
+  diveDirX: number;
+  diveDirZ: number;
+  diveCooldown: number;
+  gkHoldTimer: number;
+  lastSeq: number;
+  latestInput: PlayerInput;
+}
+
+export interface SimEvent {
+  type: 'kick' | 'pass' | 'tackle' | 'dive' | 'catch' | 'goal' | 'whistle' | 'match_end';
+  team?: Team;
+  playerId?: string;
+  scorerName?: string | null;
+  power?: number;
+}
+
+export interface PlayerSpawnConfig {
+  id: string;
+  name: string;
+  team: Team;
+  role: Role;
+  isBot: boolean;
+}
+
+const DEFAULT_INPUT: PlayerInput = {
+  seq: 0,
+  moveX: 0,
+  moveZ: 0,
+  aimYaw: 0,
+  sprint: false,
+  passHold: false,
+  shootHold: false,
+  lofted: false,
+  tackle: false,
+  press: false,
+  dive: 0,
+};
+
+export function getSpawnTransform(
+  team: Team,
+  role: Role,
+  outfieldIndex: number,
+  outfieldCount: number
+): { x: number; z: number; yaw: number } {
+  const xSign = team === 'blue' ? -1 : 1;
+  const yaw = team === 'blue' ? 0 : Math.PI;
+
+  if (role === 'keeper') {
+    return { x: xSign * (PITCH_HALF_LENGTH - 2.2), z: 0, yaw };
+  }
+
+  // Spread outfield players cleanly across formation slots
+  if (outfieldCount <= 1) {
+    return { x: xSign * 5.0, z: 0, yaw };
+  }
+  if (outfieldCount === 2) {
+    const zOffsets = [-4.2, 4.2];
+    const xOffsets = [4.5, 8.5];
+    return {
+      x: xSign * (xOffsets[outfieldIndex % 2] ?? 5),
+      z: zOffsets[outfieldIndex % 2] ?? 0,
+      yaw,
+    };
+  }
+  // 3 outfield (4v4): striker + two wingers/defenders
+  const positions = [
+    { x: 4.0, z: 0 },
+    { x: 8.0, z: -5.5 },
+    { x: 8.0, z: 5.5 },
+  ];
+  const slot = positions[outfieldIndex % positions.length] ?? { x: 6, z: 0 };
+  return { x: xSign * slot.x, z: slot.z, yaw };
+}
+
+export class MatchSimulation {
+  public world: RAPIER_NS.World;
+  public ballBody: RAPIER_NS.RigidBody;
+  public players = new Map<string, SimPlayer>();
+
+  public tick = 0;
+  public phase: MatchPhase = 'kickoff';
+  public phaseTimer = KICKOFF_FREEZE_SECONDS;
+  public matchTimeRemaining = MATCH_DURATION_SECONDS;
+  public scoreBlue = 0;
+  public scoreRed = 0;
+  public firstToGoals = 0; // 0 = disabled
+  public isGoldenGoal = false;
+  public lastScorerTeam: Team | null = null;
+  public lastScorerName: string | null = null;
+  public winner: Team | null = null;
+
+  public ballOwnerId: string | null = null;
+  public lastTouchPlayerId: string | null = null;
+  public lastTouchTeam: Team | null = null;
+
+  private events: SimEvent[] = [];
+
+  constructor(RAPIER: RapierModule, initialPlayers: PlayerSpawnConfig[], firstToGoals = 0) {
+    const physics = createPitchWorld(RAPIER);
+    this.world = physics.world;
+    this.ballBody = physics.ballBody;
+    this.firstToGoals = firstToGoals;
+
+    this.setRoster(initialPlayers);
+    this.resetKickoff(true);
+  }
+
+  public setRoster(roster: PlayerSpawnConfig[]): void {
+    this.players.clear();
+    const blueOut = roster.filter((p) => p.team === 'blue' && p.role === 'outfield').length;
+    const redOut = roster.filter((p) => p.team === 'red' && p.role === 'outfield').length;
+    let bIdx = 0;
+    let rIdx = 0;
+
+    for (const cfg of roster) {
+      let idx = 0;
+      let total = 1;
+      if (cfg.role === 'outfield') {
+        if (cfg.team === 'blue') {
+          idx = bIdx++;
+          total = blueOut;
+        } else {
+          idx = rIdx++;
+          total = redOut;
+        }
+      }
+      const spawn = getSpawnTransform(cfg.team, cfg.role, idx, total);
+      this.players.set(cfg.id, {
+        id: cfg.id,
+        name: cfg.name,
+        team: cfg.team,
+        role: cfg.role,
+        isBot: cfg.isBot,
+        x: spawn.x,
+        y: 0,
+        z: spawn.z,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: spawn.yaw,
+        stamina: MAX_STAMINA,
+        sprinting: false,
+        hasBall: false,
+        regrabCooldown: 0,
+        chargeType: 'none',
+        chargeTime: 0,
+        chargeLofted: false,
+        prevPassHold: false,
+        prevShootHold: false,
+        tackleTimer: 0,
+        tackleDirX: 1,
+        tackleDirZ: 0,
+        tackleHit: false,
+        tackleCooldown: 0,
+        recoveryTimer: 0,
+        diveTimer: 0,
+        diveDir: 0,
+        diveDirX: 0,
+        diveDirZ: 0,
+        diveCooldown: 0,
+        gkHoldTimer: 0,
+        lastSeq: 0,
+        latestInput: { ...DEFAULT_INPUT, aimYaw: spawn.yaw },
+      });
+    }
+  }
+
+  public resetMatch(roster?: PlayerSpawnConfig[]): void {
+    if (roster) {
+      this.setRoster(roster);
+    }
+    this.scoreBlue = 0;
+    this.scoreRed = 0;
+    this.matchTimeRemaining = MATCH_DURATION_SECONDS;
+    this.isGoldenGoal = false;
+    this.lastScorerTeam = null;
+    this.lastScorerName = null;
+    this.winner = null;
+    this.lastTouchPlayerId = null;
+    this.lastTouchTeam = null;
+    this.resetKickoff(true);
+    this.events.push({ type: 'whistle' });
+  }
+
+  public resetKickoff(freeze: boolean): void {
+    this.ballOwnerId = null;
+    this.ballBody.setTranslation({ x: 0, y: BALL_RADIUS + 0.12, z: 0 }, true);
+    this.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+
+    const all = Array.from(this.players.values());
+    const blueOut = all.filter((p) => p.team === 'blue' && p.role === 'outfield').length;
+    const redOut = all.filter((p) => p.team === 'red' && p.role === 'outfield').length;
+    let bIdx = 0;
+    let rIdx = 0;
+
+    for (const p of all) {
+      let idx = 0;
+      let total = 1;
+      if (p.role === 'outfield') {
+        if (p.team === 'blue') {
+          idx = bIdx++;
+          total = blueOut;
+        } else {
+          idx = rIdx++;
+          total = redOut;
+        }
+      }
+      const spawn = getSpawnTransform(p.team, p.role, idx, total);
+      p.x = spawn.x;
+      p.y = 0;
+      p.z = spawn.z;
+      p.vx = 0;
+      p.vy = 0;
+      p.vz = 0;
+      p.yaw = spawn.yaw;
+      p.stamina = MAX_STAMINA;
+      p.hasBall = false;
+      p.regrabCooldown = 0;
+      p.chargeType = 'none';
+      p.chargeTime = 0;
+      p.tackleTimer = 0;
+      p.tackleCooldown = 0;
+      p.recoveryTimer = 0;
+      p.diveTimer = 0;
+      p.diveCooldown = 0;
+      p.gkHoldTimer = 0;
+    }
+
+    if (freeze) {
+      this.phase = 'kickoff';
+      this.phaseTimer = KICKOFF_FREEZE_SECONDS;
+    } else {
+      this.phase = this.isGoldenGoal ? 'golden_goal' : 'playing';
+      this.phaseTimer = 0;
+    }
+  }
+
+  public applyInput(playerId: string, input: PlayerInput): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.latestInput = input;
+    p.lastSeq = input.seq;
+  }
+
+  public drainEvents(): SimEvent[] {
+    if (this.events.length === 0) return [];
+    const copy = this.events;
+    this.events = [];
+    return copy;
+  }
+
+  public step(dt: number): void {
+    this.tick += 1;
+
+    // Phase timers
+    if (this.phase === 'kickoff') {
+      this.phaseTimer -= dt;
+      if (this.phaseTimer <= 0) {
+        this.phase = this.isGoldenGoal ? 'golden_goal' : 'playing';
+        this.phaseTimer = 0;
+        this.events.push({ type: 'whistle' });
+      }
+    } else if (this.phase === 'goal') {
+      this.phaseTimer -= dt;
+      // Still step ball physics for net settle during celebration
+      this.world.timestep = dt;
+      this.world.step();
+      if (this.phaseTimer <= 0) {
+        if (this.winner !== null) {
+          this.phase = 'finished';
+          this.events.push({ type: 'match_end', team: this.winner });
+        } else {
+          this.resetKickoff(true);
+        }
+      }
+      return;
+    } else if (this.phase === 'finished') {
+      this.world.timestep = dt;
+      this.world.step();
+      return;
+    } else if (this.phase === 'playing') {
+      this.matchTimeRemaining = Math.max(0, this.matchTimeRemaining - dt);
+      if (this.matchTimeRemaining <= 0) {
+        if (this.scoreBlue !== this.scoreRed) {
+          this.winner = this.scoreBlue > this.scoreRed ? 'blue' : 'red';
+          this.phase = 'finished';
+          this.events.push({ type: 'whistle' });
+          this.events.push({ type: 'match_end', team: this.winner });
+          return;
+        } else {
+          this.isGoldenGoal = true;
+          this.phase = 'golden_goal';
+          this.events.push({ type: 'whistle' });
+        }
+      }
+    }
+
+    const canMovePlayers = this.phase === 'playing' || this.phase === 'golden_goal';
+
+    for (const p of this.players.values()) {
+      this.stepPlayer(p, dt, canMovePlayers);
+    }
+
+    // Player-to-player soft separation
+    this.resolvePlayerCollisions();
+
+    // Dribble / loose ball interactions
+    if (canMovePlayers) {
+      this.stepBallInteraction(dt);
+    }
+
+    // Step Rapier physics
+    this.world.timestep = dt;
+    this.world.step();
+
+    // Check goals
+    if (canMovePlayers) {
+      const bp = this.ballBody.translation();
+      const scoredBy = checkGoalScored(bp.x, bp.y, bp.z);
+      if (scoredBy !== null) {
+        this.handleGoal(scoredBy);
+      }
+    }
+  }
+
+  private stepPlayer(p: SimPlayer, dt: number, canAct: boolean): void {
+    const inp = p.latestInput;
+
+    // Tick cooldowns
+    if (p.regrabCooldown > 0) p.regrabCooldown = Math.max(0, p.regrabCooldown - dt);
+    if (p.tackleCooldown > 0) p.tackleCooldown = Math.max(0, p.tackleCooldown - dt);
+    if (p.diveCooldown > 0) p.diveCooldown = Math.max(0, p.diveCooldown - dt);
+
+    if (!canAct) {
+      p.vx = 0;
+      p.vz = 0;
+      return;
+    }
+
+    // Recovery / stunned state
+    if (p.recoveryTimer > 0) {
+      p.recoveryTimer = Math.max(0, p.recoveryTimer - dt);
+      const decel = accelerate2D(p.vx, p.vz, 0, 0, dt, false);
+      p.vx = decel.vx;
+      p.vz = decel.vz;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      if (p.y > 0) {
+        p.vy -= 19.6 * dt;
+        p.y = Math.max(0, p.y + p.vy * dt);
+        if (p.y === 0) p.vy = 0;
+      }
+      const clamped = clampPlayerToBounds(p.x, p.z, p.vx, p.vz, p.role, p.team);
+      p.x = clamped.x;
+      p.z = clamped.z;
+      p.vx = clamped.vx;
+      p.vz = clamped.vz;
+      p.stamina = Math.min(MAX_STAMINA, p.stamina + STAMINA_REGEN_RATE * 0.5 * dt);
+      return;
+    }
+
+    // Keeper dive active
+    if (p.diveTimer > 0) {
+      p.diveTimer = Math.max(0, p.diveTimer - dt);
+      p.vx = p.diveDirX * GK_DIVE_SPEED;
+      p.vz = p.diveDirZ * GK_DIVE_SPEED;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      p.vy -= 19.6 * dt;
+      p.y = Math.max(0, p.y + p.vy * dt);
+      if (p.y === 0) p.vy = 0;
+
+      const clamped = clampPlayerToBounds(p.x, p.z, p.vx, p.vz, p.role, p.team);
+      p.x = clamped.x;
+      p.z = clamped.z;
+      p.vx = clamped.vx;
+      p.vz = clamped.vz;
+
+      if (p.diveTimer === 0) {
+        p.recoveryTimer = GK_GETUP_DURATION;
+        p.diveDir = 0;
+      }
+      return;
+    }
+
+    // Tackle lunge active
+    if (p.tackleTimer > 0) {
+      p.tackleTimer = Math.max(0, p.tackleTimer - dt);
+      p.vx = p.tackleDirX * TACKLE_LUNGE_SPEED;
+      p.vz = p.tackleDirZ * TACKLE_LUNGE_SPEED;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      const clamped = clampPlayerToBounds(p.x, p.z, p.vx, p.vz, p.role, p.team);
+      p.x = clamped.x;
+      p.z = clamped.z;
+      p.vx = clamped.vx;
+      p.vz = clamped.vz;
+
+      this.checkTackleHit(p);
+
+      if (p.tackleTimer === 0 && !p.tackleHit) {
+        p.recoveryTimer = TACKLE_RECOVERY_MISS;
+      }
+      return;
+    }
+
+    // Keeper holding ball countdown
+    if (p.role === 'keeper' && p.hasBall) {
+      p.gkHoldTimer -= dt;
+      if (p.gkHoldTimer <= 0) {
+        this.executeKeeperKick(p, 'punt');
+      }
+    }
+
+    // Trigger keeper dive
+    if (p.role === 'keeper' && !p.hasBall && inp.dive !== 0 && p.diveCooldown <= 0) {
+      this.startKeeperDive(p, inp.dive, inp.aimYaw);
+      return;
+    }
+
+    // Trigger tackle (when without the ball)
+    if (!p.hasBall && inp.tackle && p.tackleCooldown <= 0 && p.role === 'outfield') {
+      this.startTackle(p, inp);
+      return;
+    }
+
+    // Movement & Sprint / Press
+    let moveX = inp.moveX;
+    let moveZ = inp.moveZ;
+    const moveMag = Math.hypot(moveX, moveZ);
+    if (moveMag > 1) {
+      moveX /= moveMag;
+      moveZ /= moveMag;
+    }
+
+    let pressing = false;
+    if (!p.hasBall && inp.press && p.stamina > STAMINA_MIN_SPRINT && p.role === 'outfield') {
+      const target = this.findPressTarget(p);
+      if (target) {
+        const dx = target.x - p.x;
+        const dz = target.z - p.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.2) {
+          moveX = dx / d;
+          moveZ = dz / d;
+          pressing = true;
+        }
+      }
+    }
+
+    const wantsSprint = !pressing && inp.sprint && moveMag > 0.1;
+    if (wantsSprint && (p.sprinting ? p.stamina > 0.5 : p.stamina >= STAMINA_MIN_SPRINT)) {
+      p.sprinting = true;
+      p.stamina = Math.max(0, p.stamina - STAMINA_DRAIN_SPRINT * dt);
+    } else if (pressing) {
+      p.sprinting = false;
+      p.stamina = Math.max(0, p.stamina - STAMINA_DRAIN_PRESS * dt);
+    } else {
+      p.sprinting = false;
+      p.stamina = Math.min(MAX_STAMINA, p.stamina + STAMINA_REGEN_RATE * dt);
+    }
+
+    const speed = pressing ? PRESS_SPEED : p.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const hasInput = pressing || moveMag > 0.05;
+    const targetVx = hasInput ? moveX * speed : 0;
+    const targetVz = hasInput ? moveZ * speed : 0;
+
+    const vel = accelerate2D(p.vx, p.vz, targetVx, targetVz, dt, hasInput);
+    p.vx = vel.vx;
+    p.vz = vel.vz;
+    p.x += p.vx * dt;
+    p.z += p.vz * dt;
+
+    const clamped = clampPlayerToBounds(p.x, p.z, p.vx, p.vz, p.role, p.team);
+    p.x = clamped.x;
+    p.z = clamped.z;
+    p.vx = clamped.vx;
+    p.vz = clamped.vz;
+
+    // Turning & sharp turn dribble-loss check
+    const desiredYaw = hasInput
+      ? Math.atan2(p.vz, p.vx)
+      : p.hasBall
+        ? inp.aimYaw
+        : p.yaw;
+    const turnRate = p.sprinting ? TURN_RATE_SPRINT : TURN_RATE_WALK;
+    const diff = angleDiff(p.yaw, desiredYaw);
+    const maxTurn = turnRate * dt;
+    const appliedTurn = Math.abs(diff) <= maxTurn ? diff : Math.sign(diff) * maxTurn;
+    p.yaw += appliedTurn;
+
+    if (p.hasBall && p.sprinting && Math.abs(diff) > DRIBBLE_DROP_SHARP_TURN_RAD && Math.hypot(p.vx, p.vz) > WALK_SPEED * 1.1) {
+      // Sharp turn while sprinting loses tight dribble control slightly forward
+      this.releaseDribble(p, p.vx * 1.15, p.vz * 1.15, 0.35);
+    }
+
+    // Charge pass / shoot handling
+    this.handleChargeActions(p, dt, inp);
+  }
+
+  private handleChargeActions(p: SimPlayer, dt: number, inp: PlayerInput): void {
+    // Keeper holding ball: pass = short throw, shoot = long punt
+    if (p.role === 'keeper' && p.hasBall) {
+      if (inp.passHold && !p.prevPassHold) {
+        this.executeKeeperKick(p, 'throw');
+      } else if (inp.shootHold && !p.prevShootHold) {
+        this.executeKeeperKick(p, 'punt');
+      }
+      p.prevPassHold = inp.passHold;
+      p.prevShootHold = inp.shootHold;
+      return;
+    }
+
+    const canKick = p.hasBall || this.isWithinKickRange(p);
+
+    // Start charging shoot
+    if (inp.shootHold) {
+      if (p.chargeType !== 'shoot') {
+        p.chargeType = 'shoot';
+        p.chargeTime = 0;
+      }
+      p.chargeTime = Math.min(SHOOT_CHARGE_TIME, p.chargeTime + dt);
+      p.chargeLofted = inp.lofted;
+    } else if (p.chargeType === 'shoot') {
+      // Released shoot!
+      if (canKick) {
+        const ratio = Math.min(1, p.chargeTime / SHOOT_CHARGE_TIME);
+        this.executeShot(p, ratio, p.chargeLofted || inp.lofted, inp.aimYaw);
+      }
+      p.chargeType = 'none';
+      p.chargeTime = 0;
+    } else if (inp.passHold) {
+      if (p.chargeType !== 'pass') {
+        p.chargeType = 'pass';
+        p.chargeTime = 0;
+      }
+      p.chargeTime = Math.min(PASS_CHARGE_TIME, p.chargeTime + dt);
+    } else if (p.chargeType === 'pass') {
+      // Released pass!
+      if (canKick) {
+        const ratio = Math.min(1, p.chargeTime / PASS_CHARGE_TIME);
+        this.executePass(p, ratio, inp.aimYaw);
+      }
+      p.chargeType = 'none';
+      p.chargeTime = 0;
+    }
+
+    p.prevPassHold = inp.passHold;
+    p.prevShootHold = inp.shootHold;
+  }
+
+  private isWithinKickRange(p: SimPlayer): boolean {
+    if (this.ballOwnerId !== null && this.ballOwnerId !== p.id) return false;
+    const bp = this.ballBody.translation();
+    const dist = Math.hypot(bp.x - p.x, bp.z - p.z);
+    return dist <= DRIBBLE_PICKUP_DIST * 1.25 && bp.y <= DRIBBLE_PICKUP_MAX_BALL_HEIGHT + 0.4;
+  }
+
+  private executePass(p: SimPlayer, chargeRatio: number, aimYaw: number): void {
+    let dirX = Math.cos(aimYaw);
+    let dirZ = Math.sin(aimYaw);
+
+    // Light assist toward nearest teammate in aim cone
+    let bestScore = Infinity;
+    let assistDirX = dirX;
+    let assistDirZ = dirZ;
+
+    for (const mate of this.players.values()) {
+      if (mate.id === p.id || mate.team !== p.team) continue;
+      const dx = mate.x - p.x;
+      const dz = mate.z - p.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 1.5 || dist > PASS_ASSIST_MAX_DIST) continue;
+      const angle = Math.abs(angleDiff(aimYaw, Math.atan2(dz, dx)));
+      if (angle <= PASS_ASSIST_CONE_RAD) {
+        const score = angle * 10 + dist * 0.2;
+        if (score < bestScore) {
+          bestScore = score;
+          // Lead slightly based on teammate velocity
+          const leadTime = Math.min(0.45, dist / PASS_MAX_POWER);
+          const lx = mate.x + mate.vx * leadTime - p.x;
+          const lz = mate.z + mate.vz * leadTime - p.z;
+          const lDist = Math.hypot(lx, lz);
+          if (lDist > 0.1) {
+            assistDirX = lx / lDist;
+            assistDirZ = lz / lDist;
+          }
+        }
+      }
+    }
+
+    // Blend 75% toward assisted teammate if found
+    dirX = dirX * 0.25 + assistDirX * 0.75;
+    dirZ = dirZ * 0.25 + assistDirZ * 0.75;
+    const norm = Math.hypot(dirX, dirZ) || 1;
+    dirX /= norm;
+    dirZ /= norm;
+
+    const power = PASS_MIN_POWER + (PASS_MAX_POWER - PASS_MIN_POWER) * chargeRatio;
+    this.launchBall(p, dirX * power, 0.7, dirZ * power, Math.atan2(dirZ, dirX));
+    this.events.push({ type: 'pass', playerId: p.id, team: p.team, power });
+  }
+
+  private executeShot(p: SimPlayer, chargeRatio: number, lofted: boolean, aimYaw: number): void {
+    const dirX = Math.cos(aimYaw);
+    const dirZ = Math.sin(aimYaw);
+    const power = SHOOT_MIN_POWER + (SHOOT_MAX_POWER - SHOOT_MIN_POWER) * chargeRatio;
+    const vy = (lofted ? SHOOT_LOFTED_LIFT : SHOOT_DEFAULT_LIFT) * (0.55 + 0.45 * chargeRatio);
+
+    this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw);
+    this.events.push({ type: 'kick', playerId: p.id, team: p.team, power });
+  }
+
+  private executeKeeperKick(p: SimPlayer, kind: 'punt' | 'throw'): void {
+    const aimYaw = p.latestInput.aimYaw;
+    let dirX = Math.cos(aimYaw);
+    let dirZ = Math.sin(aimYaw);
+
+    if (kind === 'throw') {
+      // Cone assist to open teammate
+      let bestDist = Infinity;
+      for (const mate of this.players.values()) {
+        if (mate.id === p.id || mate.team !== p.team) continue;
+        const dx = mate.x - p.x;
+        const dz = mate.z - p.z;
+        const dist = Math.hypot(dx, dz);
+        const angle = Math.abs(angleDiff(aimYaw, Math.atan2(dz, dx)));
+        if (angle < PASS_ASSIST_CONE_RAD * 1.4 && dist < bestDist) {
+          bestDist = dist;
+          dirX = dx / (dist || 1);
+          dirZ = dz / (dist || 1);
+        }
+      }
+      this.launchBall(p, dirX * GK_THROW_POWER, 2.5, dirZ * GK_THROW_POWER, Math.atan2(dirZ, dirX));
+      this.events.push({ type: 'pass', playerId: p.id, team: p.team, power: GK_THROW_POWER });
+    } else {
+      this.launchBall(p, dirX * GK_PUNT_POWER, GK_PUNT_LIFT, dirZ * GK_PUNT_POWER, aimYaw);
+      this.events.push({ type: 'kick', playerId: p.id, team: p.team, power: GK_PUNT_POWER });
+    }
+    p.gkHoldTimer = 0;
+  }
+
+  private launchBall(p: SimPlayer, vx: number, vy: number, vz: number, faceYaw: number): void {
+    p.hasBall = false;
+    p.regrabCooldown = DRIBBLE_REGRAB_COOLDOWN;
+    p.yaw = faceYaw;
+    if (this.ballOwnerId === p.id) {
+      this.ballOwnerId = null;
+    }
+    this.lastTouchPlayerId = p.id;
+    this.lastTouchTeam = p.team;
+
+    const bp = this.ballBody.translation();
+    // Ensure ball starts just outside player radius in kick direction
+    const speedXZ = Math.hypot(vx, vz) || 1;
+    const nx = vx / speedXZ;
+    const nz = vz / speedXZ;
+    const minDist = PLAYER_RADIUS + BALL_RADIUS + 0.08;
+    const curDist = Math.hypot(bp.x - p.x, bp.z - p.z);
+    if (curDist < minDist) {
+      this.ballBody.setTranslation(
+        { x: p.x + nx * minDist, y: Math.max(BALL_RADIUS + 0.05, bp.y), z: p.z + nz * minDist },
+        true
+      );
+    }
+
+    this.ballBody.setLinvel({ x: vx, y: vy, z: vz }, true);
+    // Light visual spin matching travel direction
+    this.ballBody.setAngvel({ x: -vz * 0.8, y: 0, z: vx * 0.8 }, true);
+  }
+
+  private releaseDribble(p: SimPlayer, vx: number, vz: number, cooldown: number): void {
+    p.hasBall = false;
+    p.regrabCooldown = cooldown;
+    if (this.ballOwnerId === p.id) {
+      this.ballOwnerId = null;
+    }
+    this.ballBody.setLinvel({ x: vx, y: 0.4, z: vz }, true);
+  }
+
+  private startTackle(p: SimPlayer, inp: PlayerInput): void {
+    const moveMag = Math.hypot(inp.moveX, inp.moveZ);
+    const yaw = moveMag > 0.1 ? Math.atan2(inp.moveZ, inp.moveX) : inp.aimYaw;
+    p.yaw = yaw;
+    p.tackleDirX = Math.cos(yaw);
+    p.tackleDirZ = Math.sin(yaw);
+    p.tackleTimer = TACKLE_LUNGE_DURATION;
+    p.tackleHit = false;
+    p.tackleCooldown = TACKLE_COOLDOWN;
+    p.chargeType = 'none';
+    p.chargeTime = 0;
+    this.events.push({ type: 'tackle', playerId: p.id, team: p.team });
+  }
+
+  private checkTackleHit(tackler: SimPlayer): void {
+    if (tackler.tackleHit) return;
+
+    const bp = this.ballBody.translation();
+    const ballDist = Math.hypot(bp.x - tackler.x, bp.z - tackler.z);
+
+    // Check opposing ball carrier or opponent near tackler
+    for (const victim of this.players.values()) {
+      if (victim.id === tackler.id || victim.team === tackler.team) continue;
+      const dx = victim.x - tackler.x;
+      const dz = victim.z - tackler.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist <= TACKLE_REACH) {
+        tackler.tackleHit = true;
+
+        // Check if tackling from behind
+        const victimFwdX = Math.cos(victim.yaw);
+        const victimFwdZ = Math.sin(victim.yaw);
+        const behindDot = tackler.tackleDirX * victimFwdX + tackler.tackleDirZ * victimFwdZ;
+        const fromBehind = behindDot > 0.55;
+
+        if (victim.hasBall) {
+          victim.hasBall = false;
+          victim.regrabCooldown = DRIBBLE_REGRAB_COOLDOWN * 2;
+          victim.recoveryTimer = TACKLE_STUN_VICTIM;
+          this.ballOwnerId = null;
+          this.lastTouchPlayerId = tackler.id;
+          this.lastTouchTeam = tackler.team;
+
+          // Dislodge ball forward in tackler's direction
+          this.ballBody.setLinvel(
+            { x: tackler.tackleDirX * 11.0, y: 1.8, z: tackler.tackleDirZ * 11.0 },
+            true
+          );
+          tackler.tackleTimer = 0;
+          tackler.recoveryTimer = fromBehind ? TACKLE_RECOVERY_BEHIND : TACKLE_RECOVERY_HIT;
+        } else {
+          // Missed the ball and hit the player!
+          victim.recoveryTimer = TACKLE_STUN_VICTIM * 0.7;
+          tackler.tackleTimer = 0;
+          tackler.recoveryTimer = fromBehind ? TACKLE_RECOVERY_BEHIND : TACKLE_RECOVERY_MISS;
+        }
+        return;
+      }
+    }
+
+    // Tackling a loose ball directly
+    if (this.ballOwnerId === null && ballDist <= TACKLE_REACH && bp.y <= 1.2) {
+      tackler.tackleHit = true;
+      this.lastTouchPlayerId = tackler.id;
+      this.lastTouchTeam = tackler.team;
+      this.ballBody.setLinvel(
+        { x: tackler.tackleDirX * 13.5, y: 1.4, z: tackler.tackleDirZ * 13.5 },
+        true
+      );
+      tackler.tackleTimer = 0;
+      tackler.recoveryTimer = TACKLE_RECOVERY_HIT;
+    }
+  }
+
+  private startKeeperDive(p: SimPlayer, dive: DiveDirection, aimYaw: number): void {
+    p.diveDir = dive;
+    p.diveTimer = GK_DIVE_DURATION;
+    p.diveCooldown = GK_DIVE_COOLDOWN;
+    p.chargeType = 'none';
+    p.chargeTime = 0;
+
+    // 1 = left, 2 = up, 3 = right relative to keeper's aimYaw
+    if (dive === 1) {
+      p.diveDirX = Math.sin(aimYaw);
+      p.diveDirZ = -Math.cos(aimYaw);
+      p.vy = GK_DIVE_UP_VY * 0.55;
+    } else if (dive === 3) {
+      p.diveDirX = -Math.sin(aimYaw);
+      p.diveDirZ = Math.cos(aimYaw);
+      p.vy = GK_DIVE_UP_VY * 0.55;
+    } else {
+      // Dive up / slightly forward
+      p.diveDirX = Math.cos(aimYaw) * 0.25;
+      p.diveDirZ = Math.sin(aimYaw) * 0.25;
+      p.vy = GK_DIVE_UP_VY;
+    }
+    this.events.push({ type: 'dive', playerId: p.id, team: p.team });
+  }
+
+  private findPressTarget(p: SimPlayer): SimPlayer | null {
+    if (this.ballOwnerId) {
+      const owner = this.players.get(this.ballOwnerId);
+      if (owner && owner.team !== p.team) {
+        const d = Math.hypot(owner.x - p.x, owner.z - p.z);
+        if (d <= PRESS_MAX_DIST) return owner;
+      }
+    }
+    return null;
+  }
+
+  private resolvePlayerCollisions(): void {
+    const list = Array.from(this.players.values());
+    const minDist = PLAYER_RADIUS * 2;
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i]!;
+        const b = list[j]!;
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < minDist && dist > 0.0001) {
+          const overlap = (minDist - dist) * 0.5;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          a.x -= nx * overlap;
+          a.z -= nz * overlap;
+          b.x += nx * overlap;
+          b.z += nz * overlap;
+        }
+      }
+    }
+  }
+
+  private stepBallInteraction(dt: number): void {
+    const bp = this.ballBody.translation();
+    const bv = this.ballBody.linvel();
+    const ballSpeed = Math.hypot(bv.x, bv.y, bv.z);
+
+    // If someone currently owns the ball
+    if (this.ballOwnerId !== null) {
+      const owner = this.players.get(this.ballOwnerId);
+      if (!owner || !owner.hasBall) {
+        this.ballOwnerId = null;
+      } else if (owner.role === 'keeper') {
+        // Keeper holds ball securely near chest/hands
+        const holdX = owner.x + Math.cos(owner.yaw) * 0.6;
+        const holdZ = owner.z + Math.sin(owner.yaw) * 0.6;
+        this.ballBody.setTranslation({ x: holdX, y: 1.15, z: holdZ }, true);
+        this.ballBody.setLinvel({ x: owner.vx, y: 0, z: owner.vz }, true);
+        this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        return;
+      } else {
+        // Outfield soft dribble in front of feet
+        const targetX = owner.x + Math.cos(owner.yaw) * DRIBBLE_OFFSET_DIST;
+        const targetZ = owner.z + Math.sin(owner.yaw) * DRIBBLE_OFFSET_DIST;
+        const dx = targetX - bp.x;
+        const dz = targetZ - bp.z;
+        const distToSpot = Math.hypot(dx, dz);
+
+        if (distToSpot > 2.2) {
+          // Ball got knocked away
+          owner.hasBall = false;
+          this.ballOwnerId = null;
+        } else {
+          // Smooth spring velocity toward dribble pocket
+          const followGain = Math.min(1, 22 * dt);
+          const desiredVx = owner.vx + dx * 16;
+          const desiredVz = owner.vz + dz * 16;
+          const newVx = bv.x + (desiredVx - bv.x) * followGain;
+          const newVz = bv.z + (desiredVz - bv.z) * followGain;
+          this.ballBody.setLinvel({ x: newVx, y: Math.min(bv.y, 0), z: newVz }, true);
+          // Clamp vertical height softly
+          if (bp.y > BALL_RADIUS + 0.15) {
+            this.ballBody.setTranslation({ x: bp.x, y: BALL_RADIUS + 0.05, z: bp.z }, true);
+          }
+          return;
+        }
+      }
+    }
+
+    // Loose ball: check keeper catch/deflect first (especially while diving!)
+    for (const p of this.players.values()) {
+      if (p.role !== 'keeper' || p.regrabCooldown > 0 || p.recoveryTimer > 0) continue;
+      const dx = bp.x - p.x;
+      const dy = bp.y - (p.y + 0.9);
+      const dz = bp.z - p.z;
+      const dist3D = Math.hypot(dx, dy, dz);
+      const catchReach = p.diveTimer > 0 ? GK_CATCH_RADIUS * 1.25 : GK_CATCH_RADIUS;
+
+      if (dist3D <= catchReach) {
+        // Keeper catches or deflects!
+        this.lastTouchPlayerId = p.id;
+        this.lastTouchTeam = p.team;
+        if (p.diveTimer > 0 && ballSpeed > 18) {
+          // Powerful shot while diving: parry away!
+          const parryX = p.team === 'blue' ? 1 : -1;
+          this.ballBody.setLinvel(
+            { x: parryX * 9 + p.diveDirX * 4, y: 4.5, z: p.diveDirZ * 8 },
+            true
+          );
+          p.regrabCooldown = DRIBBLE_REGRAB_COOLDOWN * 2;
+        } else {
+          // Clean catch & hold!
+          p.hasBall = true;
+          p.gkHoldTimer = GK_HOLD_MAX_TIME;
+          p.diveTimer = 0;
+          p.recoveryTimer = 0;
+          p.y = 0;
+          p.vy = 0;
+          this.ballOwnerId = p.id;
+        }
+        this.events.push({ type: 'catch', playerId: p.id, team: p.team });
+        return;
+      }
+    }
+
+    // Loose ball: check outfield pickup into dribble
+    if (bp.y <= DRIBBLE_PICKUP_MAX_BALL_HEIGHT && ballSpeed <= DRIBBLE_PICKUP_MAX_BALL_SPEED) {
+      let closest: SimPlayer | null = null;
+      let closestDist = DRIBBLE_PICKUP_DIST;
+
+      for (const p of this.players.values()) {
+        if (p.role === 'keeper') continue;
+        if (p.regrabCooldown > 0 || p.recoveryTimer > 0 || p.tackleTimer > 0) continue;
+        const d = Math.hypot(bp.x - p.x, bp.z - p.z);
+        if (d < closestDist) {
+          closestDist = d;
+          closest = p;
+        }
+      }
+
+      if (closest) {
+        closest.hasBall = true;
+        this.ballOwnerId = closest.id;
+        this.lastTouchPlayerId = closest.id;
+        this.lastTouchTeam = closest.team;
+        return;
+      }
+    }
+
+    // Physical bounce off players when ball is moving fast or high
+    for (const p of this.players.values()) {
+      const dx = bp.x - p.x;
+      const dz = bp.z - p.z;
+      const distXZ = Math.hypot(dx, dz);
+      const minDist = PLAYER_RADIUS + BALL_RADIUS;
+      if (distXZ < minDist && distXZ > 0.001 && bp.y < 1.85) {
+        const nx = dx / distXZ;
+        const nz = dz / distXZ;
+        this.ballBody.setTranslation(
+          { x: p.x + nx * (minDist + 0.02), y: bp.y, z: p.z + nz * (minDist + 0.02) },
+          true
+        );
+        const relVx = bv.x - p.vx;
+        const relVz = bv.z - p.vz;
+        const vn = relVx * nx + relVz * nz;
+        if (vn < 0) {
+          this.ballBody.setLinvel(
+            {
+              x: bv.x - 1.5 * vn * nx,
+              y: Math.max(bv.y, 1.2),
+              z: bv.z - 1.5 * vn * nz,
+            },
+            true
+          );
+          this.lastTouchPlayerId = p.id;
+          this.lastTouchTeam = p.team;
+        }
+      }
+    }
+  }
+
+  private handleGoal(scoringTeam: Team): void {
+    if (scoringTeam === 'blue') {
+      this.scoreBlue += 1;
+    } else {
+      this.scoreRed += 1;
+    }
+
+    const scorer = this.lastTouchPlayerId ? this.players.get(this.lastTouchPlayerId) : null;
+    this.lastScorerTeam = scoringTeam;
+    this.lastScorerName = scorer && scorer.team === scoringTeam ? scorer.name : null;
+
+    this.ballOwnerId = null;
+    for (const p of this.players.values()) {
+      p.hasBall = false;
+      p.chargeType = 'none';
+      p.chargeTime = 0;
+    }
+
+    if (this.isGoldenGoal || (this.firstToGoals > 0 && (this.scoreBlue >= this.firstToGoals || this.scoreRed >= this.firstToGoals))) {
+      this.winner = scoringTeam;
+    }
+
+    this.phase = 'goal';
+    this.phaseTimer = GOAL_CELEBRATION_SECONDS;
+    this.events.push({
+      type: 'goal',
+      team: scoringTeam,
+      scorerName: this.lastScorerName,
+    });
+  }
+
+  public getSnapshot(serverTime: number): MatchSnapshot {
+    const bp = this.ballBody.translation();
+    const bv = this.ballBody.linvel();
+    const br = this.ballBody.rotation();
+
+    const lastProcessedSeq: Record<string, number> = {};
+    const players: PlayerSnapshot[] = [];
+
+    for (const p of this.players.values()) {
+      lastProcessedSeq[p.id] = p.lastSeq;
+      let chargeRatio = 0;
+      if (p.chargeType === 'pass') chargeRatio = p.chargeTime / PASS_CHARGE_TIME;
+      if (p.chargeType === 'shoot') chargeRatio = p.chargeTime / SHOOT_CHARGE_TIME;
+
+      players.push({
+        id: p.id,
+        name: p.name,
+        team: p.team,
+        role: p.role,
+        isBot: p.isBot,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        vx: p.vx,
+        vz: p.vz,
+        yaw: p.yaw,
+        stamina: p.stamina,
+        hasBall: p.hasBall,
+        chargeType: p.chargeType,
+        chargeRatio,
+        tackleTimer: p.tackleTimer,
+        recoveryTimer: p.recoveryTimer,
+        tackleCooldown: p.tackleCooldown,
+        diveTimer: p.diveTimer,
+        diveDir: p.diveDir,
+        diveCooldown: p.diveCooldown,
+        gkHoldTimer: p.gkHoldTimer,
+      });
+    }
+
+    const ball: BallSnapshot = {
+      x: bp.x,
+      y: bp.y,
+      z: bp.z,
+      vx: bv.x,
+      vy: bv.y,
+      vz: bv.z,
+      qx: br.x,
+      qy: br.y,
+      qz: br.z,
+      qw: br.w,
+      ownerId: this.ballOwnerId,
+      lastTouchTeam: this.lastTouchTeam,
+    };
+
+    return {
+      tick: this.tick,
+      serverTime,
+      lastProcessedSeq,
+      phase: this.phase,
+      phaseTimer: this.phaseTimer,
+      matchTimeRemaining: this.matchTimeRemaining,
+      scoreBlue: this.scoreBlue,
+      scoreRed: this.scoreRed,
+      lastScorerTeam: this.lastScorerTeam,
+      lastScorerName: this.lastScorerName,
+      winner: this.winner,
+      players,
+      ball,
+    };
+  }
+}
