@@ -19,6 +19,7 @@ export class Hud {
   private chargeLabelEl!: HTMLElement;
   private chargeFillEl!: HTMLElement;
   private tackleCdEl!: HTMLElement;
+  private skillCdEl!: HTMLElement;
   private diveCdEl!: HTMLElement;
   private gkControlsEl!: HTMLElement;
   private goalBannerEl!: HTMLElement;
@@ -85,6 +86,7 @@ export class Hud {
         </div>
         <div class="ability-row">
           <div class="ability-chip" id="hud-tackle-cd"><kbd>Q</kbd> Tackle: Ready</div>
+          <div class="ability-chip" id="hud-skill-cd"><kbd>V</kbd> Skill: Ready</div>
           <div class="ability-chip hidden" id="hud-dive-cd"><kbd>1/2/3</kbd> Dive: Ready</div>
         </div>
       </div>
@@ -100,6 +102,8 @@ export class Hud {
             <span>Shoot (hold/release)</span><span><kbd>Space</kbd> or <kbd>LMB</kbd></span>
             <span>Lofted Shot</span><span>Hold <kbd>R</kbd> / <kbd>Ctrl</kbd> + Shoot</span>
             <span>Tackle</span><span><kbd>Q</kbd></span>
+            <span>Skill Flick / Dash</span><span><kbd>V</kbd></span>
+            <span>One-Touch Volley</span><span><kbd>Space</kbd>/<kbd>LMB</kbd> near airborne ball</span>
             <span>Press Carrier</span><span>Hold <kbd>F</kbd></span>
             <span>GK Dive (L / Up / R)</span><span><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd> or <kbd>Alt</kbd>+<kbd>LMB</kbd></span>
             <span>Camera View</span><span><kbd>C</kbd> (3rd person / Broadcast)</span>
@@ -121,6 +125,7 @@ export class Hud {
     this.chargeLabelEl = this.root.querySelector('#hud-charge-label')!;
     this.chargeFillEl = this.root.querySelector('#hud-charge-fill')!;
     this.tackleCdEl = this.root.querySelector('#hud-tackle-cd')!;
+    this.skillCdEl = this.root.querySelector('#hud-skill-cd')!;
     this.diveCdEl = this.root.querySelector('#hud-dive-cd')!;
     this.gkControlsEl = this.root.querySelector('#hud-gk-note')!;
     this.goalBannerEl = this.root.querySelector('#hud-goal-banner')!;
@@ -240,6 +245,14 @@ export class Hud {
     } else {
       this.tackleCdEl.innerHTML = `<kbd>Q</kbd> Tackle: Ready`;
       this.tackleCdEl.classList.remove('cooling');
+    }
+
+    if (localPlayer.skillCooldown > 0) {
+      this.skillCdEl.innerHTML = `<kbd>V</kbd> Skill: ${localPlayer.skillCooldown.toFixed(1)}s`;
+      this.skillCdEl.classList.add('cooling');
+    } else {
+      this.skillCdEl.innerHTML = `<kbd>V</kbd> Skill: Ready`;
+      this.skillCdEl.classList.remove('cooling');
     }
 
     if (localPlayer.role === 'keeper') {

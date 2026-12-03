@@ -22,4 +22,5 @@ export type ServerMessage =
   | { type: 'snapshot'; snapshot: MatchSnapshot }
   | { type: 'goal_scored'; team: Team; scorerName: string | null; scoreBlue: number; scoreRed: number }
   | { type: 'powerup_picked'; playerId: string; playerName: string; team: Team; powerupType: PowerupType }
+  | { type: 'sim_fx'; kind: 'kick' | 'pass' | 'tackle' | 'catch' | 'volley' | 'skill'; x: number; z: number; power?: number }
   | { type: 'match_ended'; winner: Team | null; scoreBlue: number; scoreRed: number };

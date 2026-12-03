@@ -145,6 +145,7 @@ test('Milestone 4 & 5: Multiplayer rooms, matchmaking, 60Hz sim, bots, disconnec
           lofted: false,
           tackle: false,
           press: false,
+          skillMove: false,
           dive: 0,
         },
       });

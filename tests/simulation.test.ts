@@ -23,6 +23,7 @@ function makeInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
     lofted: false,
     tackle: false,
     press: false,
+    skillMove: false,
     dive: 0,
     ...overrides,
   };
@@ -245,6 +246,38 @@ test('Milestone 2 & 3: core mechanics, dribble, pass assist, shoot, tackle, pres
   assert.ok(puEv, 'Picking up powerup should emit powerup event');
   assert.equal(puEv.powerupType, 'speed');
   assert.equal(b1.activeBuff, 'speed');
+
+  // 6d. Skill move (V) flicks ball up & dashes forward; One-touch volley strikes airborne loose ball
+  b1.x = 0;
+  b1.z = 0;
+  b1.yaw = 0;
+  b1.vx = 0;
+  b1.vz = 0;
+  b1.hasBall = true;
+  b1.skillCooldown = 0;
+  b1.regrabCooldown = 0;
+  b1.recoveryTimer = 0;
+  sim.ballOwnerId = 'b1';
+  sim.ballBody.setTranslation({ x: 0.7, y: 0.36, z: 0 }, true);
+  sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  sim.applyInput('b1', makeInput({ aimYaw: 0, skillMove: true }));
+  stepSeconds(sim, FIXED_DT * 2);
+  assert.ok(b1.skillTimer > 0, 'Skill move should trigger dash');
+  assert.ok(sim.ballBody.linvel().y > 3.5, 'Skill flick should pop ball upward');
+
+  // One-touch volley on nearby airborne loose ball
+  b1.skillTimer = 0;
+  b1.hasBall = false;
+  b1.recoveryTimer = 0;
+  b1.tackleTimer = 0;
+  sim.ballOwnerId = null;
+  sim.ballBody.setTranslation({ x: b1.x + 1.0, y: 1.4, z: 0 }, true);
+  sim.ballBody.setLinvel({ x: -2, y: 0, z: 0 }, true);
+  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: false }));
+  stepSeconds(sim, FIXED_DT);
+  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: true }));
+  stepSeconds(sim, FIXED_DT);
+  assert.ok(sim.ballBody.linvel().x > 20, 'One-touch volley should fire ball powerfully toward aim');
 
   // 7. Goal scored -> celebration -> kickoff reset -> Golden Goal
   sim.ballOwnerId = null;

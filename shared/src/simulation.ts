@@ -36,6 +36,9 @@ import {
   SHOOT_LOFTED_LIFT,
   SHOOT_MAX_POWER,
   SHOOT_MIN_POWER,
+  SKILL_COOLDOWN,
+  SKILL_DASH_DURATION,
+  SKILL_DASH_SPEED,
   SPRINT_SPEED,
   STAMINA_DRAIN_PRESS,
   STAMINA_DRAIN_SPRINT,
@@ -51,6 +54,8 @@ import {
   TACKLE_STUN_VICTIM,
   TURN_RATE_SPRINT,
   TURN_RATE_WALK,
+  VOLLEY_POWER,
+  VOLLEY_REACH,
   WALK_SPEED,
 } from './constants.js';
 import {
@@ -102,6 +107,10 @@ export interface SimPlayer {
   tackleDirZ: number;
   tackleHit: boolean;
   tackleCooldown: number;
+  skillTimer: number;
+  skillDirX: number;
+  skillDirZ: number;
+  skillCooldown: number;
   recoveryTimer: number;
   diveTimer: number;
   diveDir: DiveDirection;
@@ -116,12 +125,14 @@ export interface SimPlayer {
 }
 
 export interface SimEvent {
-  type: 'kick' | 'pass' | 'tackle' | 'dive' | 'catch' | 'goal' | 'whistle' | 'match_end' | 'powerup';
+  type: 'kick' | 'pass' | 'tackle' | 'dive' | 'catch' | 'goal' | 'whistle' | 'match_end' | 'powerup' | 'volley' | 'skill';
   team?: Team;
   playerId?: string;
   playerName?: string;
   scorerName?: string | null;
   power?: number;
+  x?: number;
+  z?: number;
   powerupType?: PowerupType;
 }
 
@@ -144,6 +155,7 @@ const DEFAULT_INPUT: PlayerInput = {
   lofted: false,
   tackle: false,
   press: false,
+  skillMove: false,
   dive: 0,
 };
 
@@ -267,6 +279,10 @@ export class MatchSimulation {
         tackleDirZ: 0,
         tackleHit: false,
         tackleCooldown: 0,
+        skillTimer: 0,
+        skillDirX: 1,
+        skillDirZ: 0,
+        skillCooldown: 0,
         recoveryTimer: 0,
         diveTimer: 0,
         diveDir: 0,
@@ -338,6 +354,8 @@ export class MatchSimulation {
       p.chargeTime = 0;
       p.tackleTimer = 0;
       p.tackleCooldown = 0;
+      p.skillTimer = 0;
+      p.skillCooldown = 0;
       p.recoveryTimer = 0;
       p.diveTimer = 0;
       p.diveCooldown = 0;
@@ -450,6 +468,7 @@ export class MatchSimulation {
     // Tick cooldowns & active buffs
     if (p.regrabCooldown > 0) p.regrabCooldown = Math.max(0, p.regrabCooldown - dt);
     if (p.tackleCooldown > 0) p.tackleCooldown = Math.max(0, p.tackleCooldown - dt);
+    if (p.skillCooldown > 0) p.skillCooldown = Math.max(0, p.skillCooldown - dt);
     if (p.diveCooldown > 0) p.diveCooldown = Math.max(0, p.diveCooldown - dt);
     if (p.buffTimer > 0) {
       p.buffTimer = Math.max(0, p.buffTimer - dt);
@@ -531,6 +550,21 @@ export class MatchSimulation {
       return;
     }
 
+    // Skill dash active
+    if (p.skillTimer > 0) {
+      p.skillTimer = Math.max(0, p.skillTimer - dt);
+      p.vx = p.skillDirX * SKILL_DASH_SPEED;
+      p.vz = p.skillDirZ * SKILL_DASH_SPEED;
+      p.x += p.vx * dt;
+      p.z += p.vz * dt;
+      const clamped = clampPlayerToBounds(p.x, p.z, p.vx, p.vz, p.role, p.team);
+      p.x = clamped.x;
+      p.z = clamped.z;
+      p.vx = clamped.vx;
+      p.vz = clamped.vz;
+      return;
+    }
+
     // Keeper holding ball with hands: only allowed inside their box
     if (p.role === 'keeper' && p.hasBall && p.gkHoldTimer > 0) {
       if (!isInsideKeeperBox(p.x, p.z, p.team)) {
@@ -559,6 +593,12 @@ export class MatchSimulation {
     // Trigger tackle (when without the ball, including sweeper keepers)
     if (!p.hasBall && inp.tackle && p.tackleCooldown <= 0) {
       this.startTackle(p, inp);
+      return;
+    }
+
+    // Trigger skill move / dash-flick (V)
+    if (inp.skillMove && p.skillCooldown <= 0 && (p.role === 'outfield' || !isInsideKeeperBox(p.x, p.z, p.team))) {
+      this.startSkillMove(p, inp);
       return;
     }
 
@@ -658,10 +698,26 @@ export class MatchSimulation {
       return;
     }
 
-    // Must have the ball with us to pass or shoot
+    // Must have the ball with us to charge pass/shoot — OR strike a one-touch volley/pass on a nearby loose ball!
     if (!p.hasBall) {
       p.chargeType = 'none';
       p.chargeTime = 0;
+
+      if (this.ballOwnerId === null && p.recoveryTimer <= 0 && p.tackleTimer <= 0) {
+        const bp = this.ballBody.translation();
+        const bv = this.ballBody.linvel();
+        const dist = Math.hypot(bp.x - p.x, bp.z - p.z);
+        const speed = Math.hypot(bv.x, bv.y, bv.z);
+        const isVolleyable = dist <= VOLLEY_REACH && bp.y <= 2.35 && (bp.y >= 0.55 || speed >= 3.5);
+        if (isVolleyable) {
+          if (inp.shootHold && !p.prevShootHold) {
+            this.executeVolley(p, inp.aimYaw, inp.lofted);
+          } else if (inp.passHold && !p.prevPassHold) {
+            this.executePass(p, 0.45, inp.aimYaw);
+          }
+        }
+      }
+
       p.prevPassHold = inp.passHold;
       p.prevShootHold = inp.shootHold;
       return;
@@ -748,7 +804,7 @@ export class MatchSimulation {
 
     const power = PASS_MIN_POWER + (PASS_MAX_POWER - PASS_MIN_POWER) * chargeRatio;
     this.launchBall(p, dirX * power, 0.7, dirZ * power, Math.atan2(dirZ, dirX));
-    this.events.push({ type: 'pass', playerId: p.id, team: p.team, power });
+    this.events.push({ type: 'pass', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
   }
 
   private executeShot(p: SimPlayer, chargeRatio: number, lofted: boolean, aimYaw: number): void {
@@ -764,7 +820,51 @@ export class MatchSimulation {
     const vy = (lofted ? SHOOT_LOFTED_LIFT : SHOOT_DEFAULT_LIFT) * (0.5 + 0.5 * curved);
 
     this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw);
-    this.events.push({ type: 'kick', playerId: p.id, team: p.team, power });
+    this.events.push({ type: 'kick', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
+  }
+
+  private executeVolley(p: SimPlayer, aimYaw: number, lofted: boolean): void {
+    const dirX = Math.cos(aimYaw);
+    const dirZ = Math.sin(aimYaw);
+    let power = VOLLEY_POWER;
+    if (p.activeBuff === 'power_shot') {
+      power *= 1.35;
+      p.activeBuff = null;
+      p.buffTimer = 0;
+    }
+    const bp = this.ballBody.translation();
+    // Header / downward driven strike if ball is high, otherwise rising volley
+    const vy = lofted ? SHOOT_LOFTED_LIFT * 0.85 : bp.y > 1.25 ? -1.8 : 2.8;
+    this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw);
+    this.events.push({ type: 'volley', playerId: p.id, team: p.team, power, x: bp.x, z: bp.z });
+  }
+
+  private startSkillMove(p: SimPlayer, inp: PlayerInput): void {
+    const moveMag = Math.hypot(inp.moveX, inp.moveZ);
+    const yaw = moveMag > 0.1 ? Math.atan2(inp.moveZ, inp.moveX) : inp.aimYaw;
+    p.yaw = yaw;
+    p.skillDirX = Math.cos(yaw);
+    p.skillDirZ = Math.sin(yaw);
+    p.skillTimer = SKILL_DASH_DURATION;
+    p.skillCooldown = SKILL_COOLDOWN;
+    p.chargeType = 'none';
+    p.chargeTime = 0;
+
+    if (p.hasBall) {
+      // Hop-flick the ball over defenders and dash after it
+      p.hasBall = false;
+      p.regrabCooldown = SKILL_DASH_DURATION + 0.04;
+      if (this.ballOwnerId === p.id) {
+        this.ballOwnerId = null;
+      }
+      this.lastTouchPlayerId = p.id;
+      this.lastTouchTeam = p.team;
+      this.ballBody.setLinvel(
+        { x: p.skillDirX * 15.8, y: 5.6, z: p.skillDirZ * 15.8 },
+        true
+      );
+    }
+    this.events.push({ type: 'skill', playerId: p.id, team: p.team, x: p.x, z: p.z });
   }
 
   private executeKeeperKick(p: SimPlayer, kind: 'punt' | 'throw'): void {
@@ -845,7 +945,7 @@ export class MatchSimulation {
     p.tackleCooldown = TACKLE_COOLDOWN;
     p.chargeType = 'none';
     p.chargeTime = 0;
-    this.events.push({ type: 'tackle', playerId: p.id, team: p.team });
+    this.events.push({ type: 'tackle', playerId: p.id, team: p.team, x: p.x, z: p.z });
   }
 
   private checkTackleHit(tackler: SimPlayer): void {
@@ -1118,6 +1218,7 @@ export class MatchSimulation {
 
     // Physical bounce off players when ball is moving fast or high
     for (const p of this.players.values()) {
+      if (p.skillTimer > 0) continue;
       const dx = bp.x - p.x;
       const dz = bp.z - p.z;
       const distXZ = Math.hypot(dx, dz);
@@ -1212,6 +1313,8 @@ export class MatchSimulation {
         tackleTimer: p.tackleTimer,
         recoveryTimer: p.recoveryTimer,
         tackleCooldown: p.tackleCooldown,
+        skillTimer: p.skillTimer,
+        skillCooldown: p.skillCooldown,
         diveTimer: p.diveTimer,
         diveDir: p.diveDir,
         diveCooldown: p.diveCooldown,

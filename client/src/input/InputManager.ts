@@ -17,6 +17,7 @@ export class InputManager {
   private lastMouseDeltaX = 0;
   private pointerLocked = false;
   private pendingTackle = false;
+  private pendingSkill = false;
   private pendingDive: DiveDirection = 0;
   private onCamToggle: CameraModeListener | null = null;
 
@@ -37,6 +38,7 @@ export class InputManager {
       this.keys.clear();
       this.mouseButtons.clear();
       this.pendingTackle = false;
+      this.pendingSkill = false;
       this.pendingDive = 0;
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock?.();
@@ -97,6 +99,9 @@ export class InputManager {
     const tackle = this.enabled && this.pendingTackle;
     this.pendingTackle = false;
 
+    const skillMove = this.enabled && this.pendingSkill;
+    this.pendingSkill = false;
+
     const dive = this.enabled ? this.pendingDive : 0;
     this.pendingDive = 0;
 
@@ -112,6 +117,7 @@ export class InputManager {
       lofted,
       tackle,
       press,
+      skillMove,
       dive,
     };
   }
@@ -137,6 +143,7 @@ export class InputManager {
 
     if (!e.repeat) {
       if (e.code === 'KeyQ') this.pendingTackle = true;
+      if (e.code === 'KeyV') this.pendingSkill = true;
       if (e.code === 'Digit1') this.pendingDive = 1;
       if (e.code === 'Digit2') this.pendingDive = 2;
       if (e.code === 'Digit3') this.pendingDive = 3;

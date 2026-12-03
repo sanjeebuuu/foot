@@ -20,6 +20,7 @@ export interface NetCallbacks {
   onSnapshot: (snapshot: MatchSnapshot) => void;
   onGoalScored: (team: Team, scorerName: string | null, scoreBlue: number, scoreRed: number) => void;
   onPowerupPicked: (playerId: string, playerName: string, team: Team, powerupType: PowerupType) => void;
+  onSimFx: (kind: 'kick' | 'pass' | 'tackle' | 'catch' | 'volley' | 'skill', x: number, z: number, power?: number) => void;
   onMatchEnded: (winner: Team | null, scoreBlue: number, scoreRed: number) => void;
 }
 
@@ -106,6 +107,9 @@ export class NetClient {
           break;
         case 'powerup_picked':
           this.callbacks.onPowerupPicked(msg.playerId, msg.playerName, msg.team, msg.powerupType);
+          break;
+        case 'sim_fx':
+          this.callbacks.onSimFx(msg.kind, msg.x, msg.z, msg.power);
           break;
         case 'match_ended':
           this.clearReconnectInfo();

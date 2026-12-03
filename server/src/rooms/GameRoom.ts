@@ -261,6 +261,7 @@ export class GameRoom {
       lofted: Boolean(rawInput.lofted),
       tackle: Boolean(rawInput.tackle),
       press: Boolean(rawInput.press),
+      skillMove: Boolean(rawInput.skillMove),
       dive: rawInput.dive === 1 || rawInput.dive === 2 || rawInput.dive === 3 ? rawInput.dive : 0,
     };
 
@@ -384,6 +385,21 @@ export class GameRoom {
             playerName: ev.playerName ?? 'Player',
             team: ev.team,
             powerupType: ev.powerupType,
+          });
+        } else if (
+          ev.type === 'kick' ||
+          ev.type === 'pass' ||
+          ev.type === 'tackle' ||
+          ev.type === 'catch' ||
+          ev.type === 'volley' ||
+          ev.type === 'skill'
+        ) {
+          this.broadcast({
+            type: 'sim_fx',
+            kind: ev.type,
+            x: ev.x ?? 0,
+            z: ev.z ?? 0,
+            power: ev.power,
           });
         } else if (ev.type === 'match_end') {
           this.phase = 'finished';

@@ -304,6 +304,7 @@ export class BotController {
       lofted: false,
       tackle: false,
       press: false,
+      skillMove: false,
       dive: 0,
       ...overrides,
     };

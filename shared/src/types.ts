@@ -30,6 +30,7 @@ export interface PlayerInput {
   lofted: boolean;
   tackle: boolean;
   press: boolean;
+  skillMove: boolean;
   dive: DiveDirection;
 }
 
@@ -65,6 +66,8 @@ export interface PlayerSnapshot {
   tackleTimer: number; // >0 while lunging
   recoveryTimer: number; // >0 while recovering/stunned
   tackleCooldown: number;
+  skillTimer: number;
+  skillCooldown: number;
   diveTimer: number;
   diveDir: DiveDirection;
   diveCooldown: number;

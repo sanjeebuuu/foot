@@ -144,6 +144,96 @@ async function main(): Promise<void> {
     powerupMeshes.clear();
   };
 
+  // Pre-allocated Ball Speed Trail (zero per-frame allocations)
+  const TRAIL_COUNT = 12;
+  const trailMeshes: THREE.Mesh[] = [];
+  const trailPositions: THREE.Vector3[] = [];
+  const trailGeo = new THREE.SphereGeometry(0.24, 8, 6);
+  for (let i = 0; i < TRAIL_COUNT; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0,
+    });
+    const m = new THREE.Mesh(trailGeo, mat);
+    m.visible = false;
+    scene.add(m);
+    trailMeshes.push(m);
+    trailPositions.push(new THREE.Vector3());
+  }
+  let trailHead = 0;
+  let lastBallX = 0;
+  let lastBallY = 0.36;
+  let lastBallZ = 0;
+
+  // Pre-allocated Impact Particle Pool (turf dust, kick sparks, goal confetti)
+  interface Particle {
+    mesh: THREE.Mesh;
+    vx: number;
+    vy: number;
+    vz: number;
+    life: number;
+    maxLife: number;
+  }
+  const PARTICLE_COUNT = 28;
+  const particles: Particle[] = [];
+  const particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 });
+    const mesh = new THREE.Mesh(particleGeo, mat);
+    mesh.visible = false;
+    scene.add(mesh);
+    particles.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.4 });
+  }
+  let particleCursor = 0;
+  let camShake = 0;
+  let footstepTimer = 0;
+
+  const spawnBurst = (x: number, y: number, z: number, color: number, count: number, spread: number): void => {
+    for (let i = 0; i < count; i++) {
+      const p = particles[particleCursor]!;
+      particleCursor = (particleCursor + 1) % PARTICLE_COUNT;
+      p.mesh.position.set(x, y, z);
+      (p.mesh.material as THREE.MeshBasicMaterial).color.setHex(color);
+      p.vx = (Math.random() - 0.5) * spread;
+      p.vy = 1.5 + Math.random() * (spread * 0.6);
+      p.vz = (Math.random() - 0.5) * spread;
+      p.maxLife = 0.32 + Math.random() * 0.25;
+      p.life = p.maxLife;
+      p.mesh.visible = true;
+    }
+  };
+
+  const triggerFx = (
+    kind: 'kick' | 'pass' | 'tackle' | 'catch' | 'volley' | 'skill',
+    x: number,
+    z: number,
+    power = 20
+  ): void => {
+    if (kind === 'kick') {
+      sfx.playKick(power);
+      if (power > 23) {
+        camShake = Math.min(0.45, camShake + 0.18);
+        spawnBurst(x, 0.35, z, 0xfacc15, 7, 7);
+      }
+    } else if (kind === 'volley') {
+      sfx.playVolley();
+      camShake = Math.min(0.55, camShake + 0.26);
+      spawnBurst(x, 0.7, z, 0xf97316, 10, 9);
+    } else if (kind === 'pass') {
+      sfx.playPass();
+    } else if (kind === 'tackle') {
+      sfx.playTackle();
+      camShake = Math.min(0.35, camShake + 0.12);
+      spawnBurst(x, 0.15, z, 0x4ade80, 6, 5);
+    } else if (kind === 'catch') {
+      sfx.playCatch();
+    } else if (kind === 'skill') {
+      sfx.playSkill();
+      spawnBurst(x, 0.3, z, 0x38bdf8, 6, 4.5);
+    }
+  };
+
   const updatePlayerVisual = (
     p: PlayerSnapshot,
     x: number,
@@ -217,11 +307,17 @@ async function main(): Promise<void> {
       if (appMode !== 'online') return;
       stateSync.pushSnapshot(snapshot);
     },
-    onGoalScored: () => {
+    onGoalScored: (team) => {
       sfx.playGoal();
+      camShake = 0.55;
+      spawnBurst(ballPosScratch.x, 1.4, ballPosScratch.z, team === 'blue' ? 0x60a5fa : 0xf87171, 18, 13);
     },
     onPowerupPicked: (_playerId, playerName, team, powerupType) => {
+      sfx.playPowerup();
       hud.showPowerupToast(playerName, team, powerupType);
+    },
+    onSimFx: (kind, x, z, power) => {
+      triggerFx(kind, x, z, power);
     },
     onMatchEnded: (winner, scoreBlue, scoreRed) => {
       if (appMode !== 'online') return;
@@ -384,15 +480,19 @@ async function main(): Promise<void> {
         accumulator -= FIXED_DT;
 
         for (const ev of offlineSim.drainEvents()) {
-          if (ev.type === 'kick') sfx.playKick(ev.power);
-          else if (ev.type === 'pass') sfx.playPass();
-          else if (ev.type === 'tackle') sfx.playTackle();
-          else if (ev.type === 'whistle') sfx.playWhistle();
-          else if (ev.type === 'goal') sfx.playGoal();
-          else if (ev.type === 'powerup' && ev.powerupType && ev.team) {
+          if (ev.type === 'kick' || ev.type === 'pass' || ev.type === 'tackle' || ev.type === 'catch' || ev.type === 'volley' || ev.type === 'skill') {
+            triggerFx(ev.type, ev.x ?? 0, ev.z ?? 0, ev.power);
+          } else if (ev.type === 'whistle') {
+            sfx.playWhistle();
+          } else if (ev.type === 'goal') {
+            sfx.playGoal();
+            camShake = 0.55;
+            const bp = offlineSim.ballBody.translation();
+            spawnBurst(bp.x, 1.4, bp.z, ev.team === 'blue' ? 0x60a5fa : 0xf87171, 18, 13);
+          } else if (ev.type === 'powerup' && ev.powerupType && ev.team) {
+            sfx.playPowerup();
             hud.showPowerupToast(ev.playerName ?? 'Player', ev.team, ev.powerupType);
-          }
-          else if (ev.type === 'match_end' && !postMatchShown) {
+          } else if (ev.type === 'match_end' && !postMatchShown) {
             postMatchShown = true;
             input.setEnabled(false);
             menu.showPostMatch(offlineSim.winner, offlineSim.scoreBlue, offlineSim.scoreRed, true);
@@ -412,6 +512,8 @@ async function main(): Promise<void> {
 
       const localPlayer = snap.players.find((p) => p.id === localId);
       hud.update(snap, localPlayer, input.isPointerLocked());
+      updateBallTrail(snap.ball.x, snap.ball.y, snap.ball.z, frameDt);
+      updateFootsteps(localPlayer, frameDt);
       if (snap.phase === 'goal') {
         targetCamPos.set(snap.ball.x * 0.75, 8.5, 13);
         targetCamLook.set(snap.ball.x, 0.8, snap.ball.z);
@@ -460,6 +562,8 @@ async function main(): Promise<void> {
         ballMesh.quaternion.copy(ballQuatScratch);
         const localPlayer = snap.players.find((p) => p.id === localId);
         hud.update(snap, localPlayer, input.isPointerLocked());
+        updateBallTrail(ballPosScratch.x, ballPosScratch.y, ballPosScratch.z, frameDt);
+        updateFootsteps(localPlayer, frameDt);
         const camPlayerX = stateSync.getLocalRenderPos(localRenderScratch, 0)
           ? localRenderScratch.x
           : localPlayer?.x ?? 0;
@@ -485,14 +589,77 @@ async function main(): Promise<void> {
       camera.lookAt(0, 0.5, 0);
     }
 
+    updateParticles(frameDt);
     renderer.render(scene, camera);
   }
 
-  function updateCamera(localPlayer: PlayerSnapshot | undefined, bx: number, bz: number): void {
-    updateCameraCoord(localPlayer?.x ?? 0, localPlayer?.z ?? 0, bx, bz);
+  function updateBallTrail(bx: number, by: number, bz: number, dt: number): void {
+    const speed = dt > 0.0001 ? Math.hypot(bx - lastBallX, by - lastBallY, bz - lastBallZ) / dt : 0;
+    lastBallX = bx;
+    lastBallY = by;
+    lastBallZ = bz;
+
+    trailPositions[trailHead]!.set(bx, by, bz);
+    trailHead = (trailHead + 1) % TRAIL_COUNT;
+
+    const showTrail = speed > 13.5;
+    for (let i = 0; i < TRAIL_COUNT; i++) {
+      const idx = (trailHead + i) % TRAIL_COUNT;
+      const ageRatio = (i + 1) / TRAIL_COUNT;
+      const m = trailMeshes[i]!;
+      if (showTrail) {
+        m.visible = true;
+        m.position.copy(trailPositions[idx]!);
+        const s = ageRatio * 0.95;
+        m.scale.set(s, s, s);
+        (m.material as THREE.MeshBasicMaterial).opacity = ageRatio * 0.45;
+      } else {
+        m.visible = false;
+      }
+    }
   }
 
-  function updateCameraCoord(px: number, pz: number, bx: number, bz: number): void {
+  function updateParticles(dt: number): void {
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const p = particles[i]!;
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vy -= 14 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y = Math.max(0.06, p.mesh.position.y + p.vy * dt);
+      p.mesh.position.z += p.vz * dt;
+      const scale = p.life / p.maxLife;
+      p.mesh.scale.set(scale, scale, scale);
+    }
+  }
+
+  function updateFootsteps(localPlayer: PlayerSnapshot | undefined, dt: number): void {
+    if (!localPlayer || localPlayer.tackleTimer > 0 || localPlayer.diveTimer > 0 || localPlayer.recoveryTimer > 0) {
+      footstepTimer = 0;
+      return;
+    }
+    const speed = Math.hypot(localPlayer.vx, localPlayer.vz);
+    if (speed > 2.2) {
+      const interval = speed > 9.5 ? 0.24 : 0.34;
+      footstepTimer += dt;
+      if (footstepTimer >= interval) {
+        footstepTimer -= interval;
+        sfx.playFootstep(speed > 9.5);
+      }
+    } else {
+      footstepTimer = 0;
+    }
+  }
+
+  function updateCamera(localPlayer: PlayerSnapshot | undefined, bx: number, bz: number): void {
+    updateCameraCoord(localPlayer?.x ?? 0, localPlayer?.z ?? 0, bx, bz, 0.016);
+  }
+
+  function updateCameraCoord(px: number, pz: number, bx: number, bz: number, dt = 0.016): void {
     if (broadcastCam) {
       targetCamPos.set(bx * 0.45, 19, 26);
       targetCamLook.set(bx * 0.55, 0.5, bz * 0.35);
@@ -505,6 +672,14 @@ async function main(): Promise<void> {
       targetCamLook.set(px + Math.cos(aimYaw) * 4.5, 1.2, pz + Math.sin(aimYaw) * 4.5);
       camPos.copy(targetCamPos);
       camLook.copy(targetCamLook);
+    }
+    if (camShake > 0.005) {
+      camPos.x += (Math.random() - 0.5) * camShake;
+      camPos.y += (Math.random() - 0.5) * camShake * 0.7;
+      camPos.z += (Math.random() - 0.5) * camShake;
+      camShake = Math.max(0, camShake - dt * 1.4);
+    } else {
+      camShake = 0;
     }
     camera.position.copy(camPos);
     camera.lookAt(camLook);

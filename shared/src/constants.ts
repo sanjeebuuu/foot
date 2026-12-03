@@ -80,6 +80,13 @@ export const TACKLE_RECOVERY_BEHIND = 0.85;
 export const TACKLE_STUN_VICTIM = 0.45;
 export const PRESS_MAX_DIST = 12.0;
 
+// Skill move (dash / rainbow flick) & One-touch volley
+export const SKILL_COOLDOWN = 2.2;
+export const SKILL_DASH_DURATION = 0.22;
+export const SKILL_DASH_SPEED = 14.8;
+export const VOLLEY_REACH = 1.9;
+export const VOLLEY_POWER = 26.5;
+
 // Goalkeeper
 export const GK_DIVE_COOLDOWN = 1.1;
 export const GK_DIVE_DURATION = 0.44;

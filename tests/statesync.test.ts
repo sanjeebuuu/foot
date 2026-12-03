@@ -37,6 +37,8 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
         tackleTimer: 0,
         recoveryTimer: 0,
         tackleCooldown: 0,
+        skillTimer: 0,
+        skillCooldown: 0,
         diveTimer: 0,
         diveDir: 0,
         diveCooldown: 0,
@@ -62,6 +64,8 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
         tackleTimer: 0,
         recoveryTimer: 0,
         tackleCooldown: 0,
+        skillTimer: 0,
+        skillCooldown: 0,
         diveTimer: 0,
         diveDir: 0,
         diveCooldown: 0,
@@ -107,6 +111,7 @@ test('StateSync predicts local movement, reconciles with server ack, and interpo
       lofted: false,
       tackle: false,
       press: false,
+      skillMove: false,
       dive: 0,
     };
     sync.predictLocal(inp, FIXED_DT);

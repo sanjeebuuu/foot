@@ -200,13 +200,30 @@ export function animatePlayerVisual(
   vis.bodyPivot.position.y = 0;
   vis.bodyPivot.rotation.set(0, 0, 0);
 
-  if (p.diveTimer > 0 || p.tackleTimer > 0) {
-    // Smooth forward lunge / dive pose
-    vis.bodyPivot.rotation.z = -0.45;
-    vis.rightLegPivot.rotation.z = 0.75;
-    vis.leftLegPivot.rotation.z = -0.45;
+  if (p.tackleTimer > 0) {
+    // Low turf slide-tackle: torso reclines backward (+Z), tackling leg extends straight ahead
+    vis.bodyPivot.position.y = -0.32;
+    vis.bodyPivot.rotation.z = 0.72;
+    vis.rightLegPivot.rotation.z = 0.85;
+    vis.leftLegPivot.rotation.z = 0.2;
+    vis.leftArmPivot.rotation.z = -0.75;
+    vis.rightArmPivot.rotation.z = 0.55;
+  } else if (p.diveTimer > 0) {
+    // Outstretched goalkeeper dive reach
+    vis.bodyPivot.position.y = 0.14;
+    vis.bodyPivot.rotation.z = -0.52;
+    vis.leftArmPivot.rotation.z = 2.05;
+    vis.rightArmPivot.rotation.z = 2.05;
+    vis.leftLegPivot.rotation.z = -0.3;
+    vis.rightLegPivot.rotation.z = -0.15;
+  } else if (p.skillTimer > 0) {
+    // Quick hop/dash skill burst
+    vis.bodyPivot.position.y = 0.18;
+    vis.bodyPivot.rotation.z = -0.25;
+    vis.leftLegPivot.rotation.z = 0.5;
+    vis.rightLegPivot.rotation.z = -0.45;
     vis.leftArmPivot.rotation.z = -0.5;
-    vis.rightArmPivot.rotation.z = 0.5;
+    vis.rightArmPivot.rotation.z = 0.6;
   } else if (p.recoveryTimer > 0) {
     // Stunned / getting up
     vis.bodyPivot.rotation.z = 0.25;
