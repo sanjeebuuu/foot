@@ -98,9 +98,9 @@ export class Hud {
             <span>Move</span><span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span>
             <span>Aim / Camera</span><span><kbd>Click</kbd> lock mouse</span>
             <span>Sprint</span><span><kbd>Shift</kbd></span>
-            <span>Pass (hold/release)</span><span><kbd>E</kbd> or <kbd>RMB</kbd></span>
+            <span>Pass (hold/release)</span><span><kbd>E</kbd></span>
             <span>Shoot (hold/release)</span><span><kbd>Space</kbd> or <kbd>LMB</kbd></span>
-            <span>Lofted Shot</span><span>Hold <kbd>R</kbd> / <kbd>Ctrl</kbd> + Shoot</span>
+            <span>Lofted Shot</span><span><kbd>RMB</kbd> (or <kbd>R</kbd>/<kbd>Ctrl</kbd> + Shoot)</span>
             <span>Tackle</span><span><kbd>Q</kbd></span>
             <span>Skill Flick / Dash</span><span><kbd>V</kbd></span>
             <span>One-Touch Volley</span><span><kbd>Space</kbd>/<kbd>LMB</kbd> near airborne ball</span>
@@ -109,7 +109,7 @@ export class Hud {
             <span>Camera View</span><span><kbd>C</kbd> (3rd person / Broadcast)</span>
             <span>Toggle Help / Mute</span><span><kbd>H</kbd> / <kbd>M</kbd></span>
           </div>
-          <div class="ctrl-note" id="hud-gk-note">Goalkeeper: Hold ball up to 4s &bull; <kbd>E</kbd>/<kbd>RMB</kbd> Throw &bull; <kbd>Space</kbd>/<kbd>LMB</kbd> Punt</div>
+          <div class="ctrl-note" id="hud-gk-note">Goalkeeper: Hold ball up to 4s &bull; <kbd>E</kbd> Throw &bull; <kbd>Space</kbd>/<kbd>LMB</kbd> Punt</div>
         </div>
       </div>
     `;
