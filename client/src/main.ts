@@ -220,6 +220,9 @@ async function main(): Promise<void> {
     onGoalScored: () => {
       sfx.playGoal();
     },
+    onPowerupPicked: (_playerId, playerName, team, powerupType) => {
+      hud.showPowerupToast(playerName, team, powerupType);
+    },
     onMatchEnded: (winner, scoreBlue, scoreRed) => {
       if (appMode !== 'online') return;
       postMatchShown = true;
@@ -386,6 +389,9 @@ async function main(): Promise<void> {
           else if (ev.type === 'tackle') sfx.playTackle();
           else if (ev.type === 'whistle') sfx.playWhistle();
           else if (ev.type === 'goal') sfx.playGoal();
+          else if (ev.type === 'powerup' && ev.powerupType && ev.team) {
+            hud.showPowerupToast(ev.playerName ?? 'Player', ev.team, ev.powerupType);
+          }
           else if (ev.type === 'match_end' && !postMatchShown) {
             postMatchShown = true;
             input.setEnabled(false);

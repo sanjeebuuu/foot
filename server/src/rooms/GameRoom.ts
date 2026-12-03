@@ -377,6 +377,14 @@ export class GameRoom {
             scoreBlue: this.sim.scoreBlue,
             scoreRed: this.sim.scoreRed,
           });
+        } else if (ev.type === 'powerup' && ev.powerupType && ev.team && ev.playerId) {
+          this.broadcast({
+            type: 'powerup_picked',
+            playerId: ev.playerId,
+            playerName: ev.playerName ?? 'Player',
+            team: ev.team,
+            powerupType: ev.powerupType,
+          });
         } else if (ev.type === 'match_end') {
           this.phase = 'finished';
           this.broadcast({

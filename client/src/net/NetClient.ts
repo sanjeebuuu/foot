@@ -3,6 +3,7 @@ import {
   MatchMode,
   MatchSnapshot,
   PlayerInput,
+  PowerupType,
   Role,
   RoomStateInfo,
   ServerMessage,
@@ -18,6 +19,7 @@ export interface NetCallbacks {
   onMatchStarted: (playerId: string, room: RoomStateInfo) => void;
   onSnapshot: (snapshot: MatchSnapshot) => void;
   onGoalScored: (team: Team, scorerName: string | null, scoreBlue: number, scoreRed: number) => void;
+  onPowerupPicked: (playerId: string, playerName: string, team: Team, powerupType: PowerupType) => void;
   onMatchEnded: (winner: Team | null, scoreBlue: number, scoreRed: number) => void;
 }
 
@@ -101,6 +103,9 @@ export class NetClient {
           break;
         case 'goal_scored':
           this.callbacks.onGoalScored(msg.team, msg.scorerName, msg.scoreBlue, msg.scoreRed);
+          break;
+        case 'powerup_picked':
+          this.callbacks.onPowerupPicked(msg.playerId, msg.playerName, msg.team, msg.powerupType);
           break;
         case 'match_ended':
           this.clearReconnectInfo();

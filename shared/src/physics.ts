@@ -176,7 +176,18 @@ export function checkGoalScored(bx: number, by: number, bz: number): Team | null
 }
 
 /**
- * Clamps a player inside the playable pitch (or keeper box if keeper),
+ * Returns true if (x, z) is inside the given team's goalkeeper penalty box.
+ */
+export function isInsideKeeperBox(x: number, z: number, team: Team): boolean {
+  if (Math.abs(z) > KEEPER_BOX_HALF_WIDTH) return false;
+  if (team === 'blue') {
+    return x <= -PITCH_HALF_LENGTH + KEEPER_BOX_LENGTH;
+  }
+  return x >= PITCH_HALF_LENGTH - KEEPER_BOX_LENGTH;
+}
+
+/**
+ * Clamps a player inside the playable pitch (keepers may roam outside their box),
  * returning corrected position and zeroing outward velocity on wall contact.
  */
 export function clampPlayerToBounds(
@@ -184,25 +195,13 @@ export function clampPlayerToBounds(
   z: number,
   vx: number,
   vz: number,
-  role: Role,
-  team: Team
+  _role: Role,
+  _team: Team
 ): { x: number; z: number; vx: number; vz: number } {
-  let minX = -PITCH_HALF_LENGTH + PLAYER_RADIUS;
-  let maxX = PITCH_HALF_LENGTH - PLAYER_RADIUS;
-  let minZ = -PITCH_HALF_WIDTH + PLAYER_RADIUS;
-  let maxZ = PITCH_HALF_WIDTH - PLAYER_RADIUS;
-
-  if (role === 'keeper') {
-    if (team === 'blue') {
-      minX = -PITCH_HALF_LENGTH + PLAYER_RADIUS;
-      maxX = -PITCH_HALF_LENGTH + KEEPER_BOX_LENGTH - PLAYER_RADIUS;
-    } else {
-      minX = PITCH_HALF_LENGTH - KEEPER_BOX_LENGTH + PLAYER_RADIUS;
-      maxX = PITCH_HALF_LENGTH - PLAYER_RADIUS;
-    }
-    minZ = -KEEPER_BOX_HALF_WIDTH + PLAYER_RADIUS;
-    maxZ = KEEPER_BOX_HALF_WIDTH - PLAYER_RADIUS;
-  }
+  const minX = -PITCH_HALF_LENGTH + PLAYER_RADIUS;
+  const maxX = PITCH_HALF_LENGTH - PLAYER_RADIUS;
+  const minZ = -PITCH_HALF_WIDTH + PLAYER_RADIUS;
+  const maxZ = PITCH_HALF_WIDTH - PLAYER_RADIUS;
 
   let nx = x;
   let nz = z;

@@ -59,6 +59,7 @@ import {
   checkGoalScored,
   clampPlayerToBounds,
   createPitchWorld,
+  isInsideKeeperBox,
   RapierModule,
 } from './physics.js';
 import type {
@@ -115,11 +116,13 @@ export interface SimPlayer {
 }
 
 export interface SimEvent {
-  type: 'kick' | 'pass' | 'tackle' | 'dive' | 'catch' | 'goal' | 'whistle' | 'match_end';
+  type: 'kick' | 'pass' | 'tackle' | 'dive' | 'catch' | 'goal' | 'whistle' | 'match_end' | 'powerup';
   team?: Team;
   playerId?: string;
+  playerName?: string;
   scorerName?: string | null;
   power?: number;
+  powerupType?: PowerupType;
 }
 
 export interface PlayerSpawnConfig {
@@ -499,6 +502,8 @@ export class MatchSimulation {
       p.vz = clamped.vz;
 
       if (p.diveTimer === 0) {
+        p.vx = 0;
+        p.vz = 0;
         p.recoveryTimer = GK_GETUP_DURATION;
         p.diveDir = 0;
       }
@@ -526,22 +531,33 @@ export class MatchSimulation {
       return;
     }
 
-    // Keeper holding ball countdown
-    if (p.role === 'keeper' && p.hasBall) {
-      p.gkHoldTimer -= dt;
-      if (p.gkHoldTimer <= 0) {
-        this.executeKeeperKick(p, 'punt');
+    // Keeper holding ball with hands: only allowed inside their box
+    if (p.role === 'keeper' && p.hasBall && p.gkHoldTimer > 0) {
+      if (!isInsideKeeperBox(p.x, p.z, p.team)) {
+        // Walked out of box -> transition to foot dribble
+        p.gkHoldTimer = 0;
+      } else {
+        p.gkHoldTimer -= dt;
+        if (p.gkHoldTimer <= 0) {
+          this.executeKeeperKick(p, 'punt');
+        }
       }
     }
 
-    // Trigger keeper dive
-    if (p.role === 'keeper' && !p.hasBall && inp.dive !== 0 && p.diveCooldown <= 0) {
+    // Trigger keeper dive (only inside own box)
+    if (
+      p.role === 'keeper' &&
+      !p.hasBall &&
+      inp.dive !== 0 &&
+      p.diveCooldown <= 0 &&
+      isInsideKeeperBox(p.x, p.z, p.team)
+    ) {
       this.startKeeperDive(p, inp.dive, inp.aimYaw);
       return;
     }
 
-    // Trigger tackle (when without the ball)
-    if (!p.hasBall && inp.tackle && p.tackleCooldown <= 0 && p.role === 'outfield') {
+    // Trigger tackle (when without the ball, including sweeper keepers)
+    if (!p.hasBall && inp.tackle && p.tackleCooldown <= 0) {
       this.startTackle(p, inp);
       return;
     }
@@ -607,7 +623,7 @@ export class MatchSimulation {
     // Turning & sharp turn dribble-loss check
     const bp = this.ballBody.translation();
     const desiredYaw =
-      p.role === 'keeper' && !p.hasBall
+      p.role === 'keeper' && !p.hasBall && isInsideKeeperBox(p.x, p.z, p.team)
         ? Math.atan2(bp.z - p.z, bp.x - p.x)
         : hasInput
           ? Math.atan2(p.vz, p.vx)
@@ -630,8 +646,8 @@ export class MatchSimulation {
   }
 
   private handleChargeActions(p: SimPlayer, dt: number, inp: PlayerInput): void {
-    // Keeper holding ball: pass = short throw, shoot = long punt
-    if (p.role === 'keeper' && p.hasBall) {
+    // Keeper holding ball with hands (inside box): pass = short throw, shoot = long punt
+    if (p.role === 'keeper' && p.hasBall && p.gkHoldTimer > 0 && isInsideKeeperBox(p.x, p.z, p.team)) {
       if (inp.passHold && !p.prevPassHold) {
         this.executeKeeperKick(p, 'throw');
       } else if (inp.shootHold && !p.prevShootHold) {
@@ -962,8 +978,8 @@ export class MatchSimulation {
       const owner = this.players.get(this.ballOwnerId);
       if (!owner || !owner.hasBall) {
         this.ballOwnerId = null;
-      } else if (owner.role === 'keeper') {
-        // Keeper holds ball securely near chest/hands
+      } else if (owner.role === 'keeper' && owner.gkHoldTimer > 0 && isInsideKeeperBox(owner.x, owner.z, owner.team)) {
+        // Keeper holds ball securely near chest/hands inside box
         const holdX = owner.x + Math.cos(owner.yaw) * 0.6;
         const holdZ = owner.z + Math.sin(owner.yaw) * 0.6;
         this.ballBody.setTranslation({ x: holdX, y: 1.15, z: holdZ }, true);
@@ -971,6 +987,39 @@ export class MatchSimulation {
         this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
         return;
       } else {
+        // Check if an opposing goalkeeper inside their box touches the ball being dribbled -> GK grabs it!
+        for (const gk of this.players.values()) {
+          if (
+            gk.role !== 'keeper' ||
+            gk.team === owner.team ||
+            gk.regrabCooldown > 0 ||
+            gk.recoveryTimer > 0 ||
+            !isInsideKeeperBox(gk.x, gk.z, gk.team)
+          ) {
+            continue;
+          }
+          const gdx = bp.x - gk.x;
+          const gdy = bp.y - (gk.y + 0.85);
+          const gdz = bp.z - gk.z;
+          const gkDist = Math.hypot(gdx, gdy, gdz);
+          const grabReach = gk.diveTimer > 0 ? GK_CATCH_RADIUS * 1.25 : PLAYER_RADIUS + BALL_RADIUS + 0.65;
+          if (gkDist <= grabReach) {
+            owner.hasBall = false;
+            owner.regrabCooldown = DRIBBLE_REGRAB_COOLDOWN * 2;
+            gk.hasBall = true;
+            gk.gkHoldTimer = GK_HOLD_MAX_TIME;
+            gk.diveTimer = 0;
+            gk.recoveryTimer = 0;
+            gk.y = 0;
+            gk.vy = 0;
+            this.ballOwnerId = gk.id;
+            this.lastTouchPlayerId = gk.id;
+            this.lastTouchTeam = gk.team;
+            this.events.push({ type: 'catch', playerId: gk.id, team: gk.team });
+            return;
+          }
+        }
+
         // Outfield soft dribble in front of feet
         const targetX = owner.x + Math.cos(owner.yaw) * DRIBBLE_OFFSET_DIST;
         const targetZ = owner.z + Math.sin(owner.yaw) * DRIBBLE_OFFSET_DIST;
@@ -999,9 +1048,16 @@ export class MatchSimulation {
       }
     }
 
-    // Loose ball: check keeper catch/deflect first (especially while diving!)
+    // Loose ball: check keeper catch/deflect first (only inside their own box!)
     for (const p of this.players.values()) {
-      if (p.role !== 'keeper' || p.regrabCooldown > 0 || p.recoveryTimer > 0) continue;
+      if (
+        p.role !== 'keeper' ||
+        p.regrabCooldown > 0 ||
+        p.recoveryTimer > 0 ||
+        !isInsideKeeperBox(p.x, p.z, p.team)
+      ) {
+        continue;
+      }
       const dx = bp.x - p.x;
       const dy = bp.y - (p.y + 0.9);
       const dz = bp.z - p.z;
@@ -1041,7 +1097,8 @@ export class MatchSimulation {
       let closestDist = DRIBBLE_PICKUP_DIST;
 
       for (const p of this.players.values()) {
-        if (p.role === 'keeper') continue;
+        // Keepers outside their box can pick up loose balls into foot-dribble
+        if (p.role === 'keeper' && isInsideKeeperBox(p.x, p.z, p.team)) continue;
         if (p.regrabCooldown > 0 || p.recoveryTimer > 0 || p.tackleTimer > 0) continue;
         const d = Math.hypot(bp.x - p.x, bp.z - p.z);
         if (d < closestDist) {
@@ -1221,6 +1278,13 @@ export class MatchSimulation {
   }
 
   private applyPowerup(picker: SimPlayer, type: PowerupType): void {
+    this.events.push({
+      type: 'powerup',
+      playerId: picker.id,
+      playerName: picker.name,
+      team: picker.team,
+      powerupType: type,
+    });
     if (type === 'speed') {
       picker.activeBuff = 'speed';
       picker.buffTimer = 6.0;

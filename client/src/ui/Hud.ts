@@ -1,4 +1,11 @@
-import { MatchSnapshot, PlayerSnapshot } from '@football/shared';
+import { MatchSnapshot, PlayerSnapshot, PowerupType, Team } from '@football/shared';
+
+const POWERUP_INFO: Record<PowerupType, { label: string; desc: string }> = {
+  speed: { label: '⚡ TURBO SPEED', desc: '+38% speed & unlimited stamina (6s)' },
+  power_shot: { label: '🔥 POWER SHOT', desc: '+45% velocity on next shot' },
+  freeze_grief: { label: '❄️ FREEZE BLAST', desc: 'Froze nearby opponents for 2s!' },
+  magnet_grief: { label: '🧲 BALL SNATCH', desc: 'Pulled the ball loose!' },
+};
 
 export class Hud {
   private root: HTMLElement;
@@ -17,6 +24,9 @@ export class Hud {
   private goalBannerEl!: HTMLElement;
   private goalTitleEl!: HTMLElement;
   private goalSubEl!: HTMLElement;
+  private powerupToastEl!: HTMLElement;
+  private powerupToastTimer: number | null = null;
+  private activeBuffEl!: HTMLElement;
   private controlsOverlayEl!: HTMLElement;
   private aimDotEl!: HTMLElement;
   private muteBtnEl!: HTMLButtonElement;
@@ -61,7 +71,10 @@ export class Hud {
         <div class="goal-sub" id="hud-goal-sub"></div>
       </div>
 
+      <div class="powerup-toast hidden" id="hud-powerup-toast"></div>
+
       <div class="hud-bottom-center">
+        <div class="active-buff hidden" id="hud-active-buff"></div>
         <div class="charge-wrap hidden" id="hud-charge-wrap">
           <span class="charge-label" id="hud-charge-label">SHOOT</span>
           <div class="bar-track"><div class="bar-fill charge" id="hud-charge-fill"></div></div>
@@ -113,6 +126,8 @@ export class Hud {
     this.goalBannerEl = this.root.querySelector('#hud-goal-banner')!;
     this.goalTitleEl = this.root.querySelector('#hud-goal-title')!;
     this.goalSubEl = this.root.querySelector('#hud-goal-sub')!;
+    this.powerupToastEl = this.root.querySelector('#hud-powerup-toast')!;
+    this.activeBuffEl = this.root.querySelector('#hud-active-buff')!;
     this.controlsOverlayEl = this.root.querySelector('#hud-controls-overlay')!;
     this.aimDotEl = this.root.querySelector('#hud-aim-dot')!;
     this.muteBtnEl = this.root.querySelector('#hud-btn-mute')!;
@@ -145,6 +160,21 @@ export class Hud {
 
   public setPing(ms: number | null): void {
     this.pingEl.textContent = ms === null ? 'OFFLINE' : `PING: ${Math.round(ms)} ms`;
+  }
+
+  public showPowerupToast(playerName: string, team: Team, powerupType: PowerupType): void {
+    const info = POWERUP_INFO[powerupType];
+    this.powerupToastEl.classList.remove('hidden', 'blue', 'red');
+    this.powerupToastEl.classList.add(team);
+    this.powerupToastEl.innerHTML = `<strong>${escapeHtml(playerName)}</strong> picked up <strong>${info.label}</strong> &mdash; ${info.desc}`;
+
+    if (this.powerupToastTimer !== null) {
+      window.clearTimeout(this.powerupToastTimer);
+    }
+    this.powerupToastTimer = window.setTimeout(() => {
+      this.powerupToastEl.classList.add('hidden');
+      this.powerupToastTimer = null;
+    }, 3200);
   }
 
   public update(snapshot: MatchSnapshot, localPlayer: PlayerSnapshot | undefined, pointerLocked: boolean): void {
@@ -182,6 +212,14 @@ export class Hud {
 
     if (!localPlayer) return;
 
+    if (localPlayer.activeBuff) {
+      const buffInfo = POWERUP_INFO[localPlayer.activeBuff];
+      this.activeBuffEl.textContent = `${buffInfo.label}: ${buffInfo.desc}`;
+      this.activeBuffEl.classList.remove('hidden');
+    } else {
+      this.activeBuffEl.classList.add('hidden');
+    }
+
     this.staminaFillEl.style.width = `${Math.max(0, Math.min(100, localPlayer.stamina))}%`;
 
     if (localPlayer.chargeType !== 'none') {
@@ -192,8 +230,19 @@ export class Hud {
       this.chargeWrapEl.classList.add('hidden');
     }
 
+    const teamHasBall = snapshot.players.some(
+      (p) => p.team === localPlayer.team && p.hasBall
+    );
+    this.tackleCdEl.classList.toggle('hidden', teamHasBall);
+    if (localPlayer.tackleCooldown > 0) {
+      this.tackleCdEl.innerHTML = `<kbd>Q</kbd> Tackle: ${localPlayer.tackleCooldown.toFixed(1)}s`;
+      this.tackleCdEl.classList.add('cooling');
+    } else {
+      this.tackleCdEl.innerHTML = `<kbd>Q</kbd> Tackle: Ready`;
+      this.tackleCdEl.classList.remove('cooling');
+    }
+
     if (localPlayer.role === 'keeper') {
-      this.tackleCdEl.classList.add('hidden');
       this.diveCdEl.classList.remove('hidden');
       this.gkControlsEl.classList.remove('hidden');
       if (localPlayer.diveCooldown > 0) {
@@ -204,20 +253,21 @@ export class Hud {
         this.diveCdEl.classList.remove('cooling');
       }
     } else {
-      this.tackleCdEl.classList.remove('hidden');
       this.diveCdEl.classList.add('hidden');
       this.gkControlsEl.classList.add('hidden');
-      if (localPlayer.tackleCooldown > 0) {
-        this.tackleCdEl.innerHTML = `<kbd>Q</kbd> Tackle: ${localPlayer.tackleCooldown.toFixed(1)}s`;
-        this.tackleCdEl.classList.add('cooling');
-      } else {
-        this.tackleCdEl.innerHTML = `<kbd>Q</kbd> Tackle: Ready`;
-        this.tackleCdEl.classList.remove('cooling');
-      }
     }
   }
 
   public dispose(): void {
+    if (this.powerupToastTimer !== null) {
+      window.clearTimeout(this.powerupToastTimer);
+    }
     this.root.remove();
   }
+}
+
+function escapeHtml(str: string): string {
+  return str.replace(/[&<>"']/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;'
+  );
 }

@@ -174,6 +174,78 @@ test('Milestone 2 & 3: core mechanics, dribble, pass assist, shoot, tackle, pres
   assert.equal(sim.ballOwnerId, null, 'GK punt should release ball');
   assert.ok(sim.ballBody.linvel().x < -15, 'GK punt should travel strongly downfield');
 
+  // 6b. Opposing GK touching ball while player dribbles grabs it
+  b1.x = PITCH_HALF_LENGTH - 2.6;
+  b1.z = 0;
+  b1.yaw = 0;
+  b1.regrabCooldown = 0;
+  b1.recoveryTimer = 0;
+  b1.hasBall = true;
+  sim.ballOwnerId = 'b1';
+  sim.ballBody.setTranslation({ x: b1.x + 0.6, y: 0.36, z: 0 }, true);
+  sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  rgk.x = PITCH_HALF_LENGTH - 1.7;
+  rgk.z = 0;
+  rgk.hasBall = false;
+  rgk.regrabCooldown = 0;
+  rgk.recoveryTimer = 0;
+  stepSeconds(sim, FIXED_DT * 2);
+  assert.equal(sim.ballOwnerId, 'rgk', 'GK touching dribbled ball should grab it');
+  assert.equal(b1.hasBall, false);
+  assert.equal(rgk.hasBall, true);
+
+  // 6b-2. Sweeper GK can move outside box, tackle, cannot dive/use hands outside box
+  rgk.hasBall = false;
+  rgk.gkHoldTimer = 0;
+  sim.ballOwnerId = null;
+  sim.ballBody.setTranslation({ x: 10, y: 0.36, z: 10 }, true);
+  sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  b1.x = -8;
+  b1.z = 0;
+  sim.applyInput('b1', makeInput());
+  rgk.x = 0; // midfield (outside Red's box)
+  rgk.z = 0;
+  rgk.vx = 0;
+  rgk.vz = 0;
+  rgk.diveCooldown = 0;
+  rgk.tackleCooldown = 0;
+  rgk.recoveryTimer = 0;
+  sim.applyInput('rgk', makeInput({ moveX: -1, moveZ: 0, dive: 1 }));
+  stepSeconds(sim, 0.15);
+  assert.equal(rgk.diveTimer, 0, 'GK cannot dive outside their box');
+  assert.ok(rgk.x < -0.1, 'GK can freely move outside their box');
+
+  sim.applyInput('rgk', makeInput({ aimYaw: Math.PI, tackle: true }));
+  stepSeconds(sim, FIXED_DT * 2);
+  assert.ok(rgk.tackleTimer > 0, 'GK can tackle outside their box');
+
+  // Outside box, GK picks up loose ball with feet (gkHoldTimer === 0) rather than hands
+  rgk.tackleTimer = 0;
+  rgk.recoveryTimer = 0;
+  rgk.regrabCooldown = 0;
+  rgk.x = 0;
+  rgk.z = 0;
+  rgk.vx = 0;
+  rgk.vz = 0;
+  sim.applyInput('rgk', makeInput({ aimYaw: Math.PI }));
+  sim.ballBody.setTranslation({ x: -0.4, y: 0.36, z: 0 }, true);
+  sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  stepSeconds(sim, FIXED_DT * 2);
+  assert.equal(sim.ballOwnerId, 'rgk', 'GK outside box picks up loose ball at feet');
+  assert.equal(rgk.gkHoldTimer, 0, 'GK outside box does not hold ball with hands');
+
+  // 6c. Powerup pickup emits powerup event & applies effect
+  sim.powerups.push({ id: 'test-pu', type: 'speed', x: 5, z: 5 });
+  b1.x = 5;
+  b1.z = 5;
+  sim.drainEvents();
+  stepSeconds(sim, FIXED_DT * 2);
+  const events = sim.drainEvents();
+  const puEv = events.find((e) => e.type === 'powerup');
+  assert.ok(puEv, 'Picking up powerup should emit powerup event');
+  assert.equal(puEv.powerupType, 'speed');
+  assert.equal(b1.activeBuff, 'speed');
+
   // 7. Goal scored -> celebration -> kickoff reset -> Golden Goal
   sim.ballOwnerId = null;
   sim.ballBody.setTranslation({ x: PITCH_HALF_LENGTH + 0.8, y: 0.6, z: 0 }, true);

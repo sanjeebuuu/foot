@@ -1,4 +1,4 @@
-import type { MatchMode, MatchSnapshot, PlayerInput, Role, RoomStateInfo, Team } from './types.js';
+import type { MatchMode, MatchSnapshot, PlayerInput, PowerupType, Role, RoomStateInfo, Team } from './types.js';
 
 export type ClientMessage =
   | { type: 'ping'; clientTime: number }
@@ -21,4 +21,5 @@ export type ServerMessage =
   | { type: 'match_started'; playerId: string; room: RoomStateInfo }
   | { type: 'snapshot'; snapshot: MatchSnapshot }
   | { type: 'goal_scored'; team: Team; scorerName: string | null; scoreBlue: number; scoreRed: number }
+  | { type: 'powerup_picked'; playerId: string; playerName: string; team: Team; powerupType: PowerupType }
   | { type: 'match_ended'; winner: Team | null; scoreBlue: number; scoreRed: number };
