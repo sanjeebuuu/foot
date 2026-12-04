@@ -1,8 +1,8 @@
 export const SIM_HZ = 60;
 export const FIXED_DT = 1 / SIM_HZ;
-export const SNAPSHOT_HZ = 25;
+export const SNAPSHOT_HZ = 30;
 export const SNAPSHOT_INTERVAL_MS = 1000 / SNAPSHOT_HZ;
-export const INTERP_BUFFER_MS = 100;
+export const INTERP_BUFFER_MS = 60;
 
 // Pitch dimensions (meters)
 // X is pitch length: Blue defends -X, Red defends +X
@@ -102,6 +102,6 @@ export const GK_THROW_POWER = 15.5;
 
 // Match rules
 export const MATCH_DURATION_SECONDS = 300; // 5 minutes
-export const GOAL_CELEBRATION_SECONDS = 3.0;
+export const GOAL_CELEBRATION_SECONDS = 5.0; // 2s large celebration + 3s instant replay
 export const RECONNECT_GRACE_SECONDS = 30.0;
 export const KICKOFF_FREEZE_SECONDS = 0.8;

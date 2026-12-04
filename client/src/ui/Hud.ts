@@ -206,13 +206,24 @@ export class Hud {
     this.phaseBadgeEl.textContent = phaseLabel;
 
     if (snapshot.phase === 'goal') {
+      const isLarge = snapshot.phaseTimer > 3.0;
       this.goalBannerEl.classList.remove('hidden');
+      this.goalBannerEl.classList.toggle('large', isLarge);
       this.goalBannerEl.classList.toggle('blue', snapshot.lastScorerTeam === 'blue');
       this.goalBannerEl.classList.toggle('red', snapshot.lastScorerTeam === 'red');
       this.goalTitleEl.textContent = `${snapshot.lastScorerTeam === 'blue' ? 'BLUE' : 'RED'} SCORES!`;
-      this.goalSubEl.textContent = snapshot.lastScorerName ? `Scored by ${snapshot.lastScorerName}` : '';
+      if (isLarge) {
+        this.goalSubEl.textContent = snapshot.lastScorerName
+          ? `Scored by ${snapshot.lastScorerName}`
+          : '';
+      } else {
+        this.goalSubEl.textContent = snapshot.lastScorerName
+          ? `Scored by ${snapshot.lastScorerName} • INSTANT REPLAY`
+          : 'INSTANT REPLAY';
+      }
     } else {
       this.goalBannerEl.classList.add('hidden');
+      this.goalBannerEl.classList.remove('large');
     }
 
     this.aimDotEl.classList.toggle('hidden', !pointerLocked);

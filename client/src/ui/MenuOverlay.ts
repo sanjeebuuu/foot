@@ -1,4 +1,4 @@
-import { MatchMode, Role, RoomStateInfo, Team } from '@football/shared';
+import { MatchMode, PlayerSnapshot, Role, RoomStateInfo, Team } from '@football/shared';
 import { SavedReconnectInfo } from '../net/NetClient';
 
 export interface MenuCallbacks {
@@ -106,6 +106,8 @@ export class MenuOverlay {
           <h1 id="post-winner-title">BLUE WINS!</h1>
           <div class="post-score" id="post-final-score">0 - 0</div>
         </div>
+        <div class="mvp-banner hidden" id="post-mvp-banner"></div>
+        <div class="stats-table-wrap" id="post-stats-table"></div>
         <div class="menu-actions">
           <button class="btn primary" id="btn-rematch" type="button">Rematch</button>
           <button class="btn ghost" id="btn-back-menu" type="button">Back to Menu</button>
@@ -276,7 +278,8 @@ export class MenuOverlay {
     winner: Team | null,
     scoreBlue: number,
     scoreRed: number,
-    canRematch: boolean
+    canRematch: boolean,
+    players: PlayerSnapshot[] = []
   ): void {
     this.root.classList.remove('hidden');
     this.mainCard.classList.add('hidden');
@@ -286,6 +289,47 @@ export class MenuOverlay {
     this.root.querySelector('#post-winner-title')!.textContent =
       winner === 'blue' ? 'BLUE WINS!' : winner === 'red' ? 'RED WINS!' : 'FULL TIME';
     this.root.querySelector('#post-final-score')!.textContent = `${scoreBlue} - ${scoreRed}`;
+
+    const mvpBanner = this.root.querySelector('#post-mvp-banner')!;
+    const statsWrap = this.root.querySelector('#post-stats-table')!;
+
+    if (players.length > 0) {
+      const scored = players
+        .map((p) => {
+          const s = p.stats ?? { goals: 0, assists: 0, saves: 0, tackles: 0 };
+          const pts =
+            s.goals * 4 + s.assists * 3 + s.saves * 2 + s.tackles * 1 + (winner && p.team === winner ? 0.5 : 0);
+          return { p, s, pts };
+        })
+        .sort((a, b) => b.pts - a.pts);
+
+      const mvp = scored[0]!;
+      mvpBanner.classList.remove('hidden');
+      mvpBanner.innerHTML = `<span class="mvp-crown">🏆 MATCH MVP</span> <strong>${escapeHtml(mvp.p.name)}</strong> <span class="mvp-meta">(${mvp.p.team.toUpperCase()} &bull; ${mvp.s.goals}G ${mvp.s.assists}A ${mvp.s.saves}SV ${mvp.s.tackles}TKL)</span>`;
+
+      const rows = scored
+        .map(
+          ({ p, s }, idx) => `
+          <tr class="${idx === 0 ? 'mvp-row' : ''} team-${p.team}">
+            <td>${idx === 0 ? '🏆 ' : ''}${escapeHtml(p.name)}</td>
+            <td>${p.team.toUpperCase()}</td>
+            <td>${s.goals}</td>
+            <td>${s.assists}</td>
+            <td>${s.saves}</td>
+            <td>${s.tackles}</td>
+          </tr>`
+        )
+        .join('');
+
+      statsWrap.innerHTML = `
+        <table class="stats-table">
+          <thead><tr><th>Player</th><th>Team</th><th>G</th><th>A</th><th>SV</th><th>TKL</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    } else {
+      mvpBanner.classList.add('hidden');
+      statsWrap.innerHTML = '';
+    }
 
     const rematchBtn = this.root.querySelector('#btn-rematch') as HTMLButtonElement;
     rematchBtn.classList.toggle('hidden', !canRematch);

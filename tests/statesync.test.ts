@@ -45,6 +45,7 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
         diveCooldown: 0,
         gkHoldTimer: 0,
         activeBuff: null,
+        stats: { goals: 0, assists: 0, saves: 0, tackles: 0 },
       },
       {
         id: 'p2',
@@ -73,6 +74,7 @@ function makeSnapshot(tick: number, x: number, ackSeq: number): MatchSnapshot {
         diveCooldown: 0,
         gkHoldTimer: 0,
         activeBuff: null,
+        stats: { goals: 0, assists: 0, saves: 0, tackles: 0 },
       },
     ],
     ball: {

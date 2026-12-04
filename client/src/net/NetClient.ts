@@ -3,6 +3,7 @@ import {
   MatchMode,
   MatchSnapshot,
   PlayerInput,
+  PlayerSnapshot,
   PowerupType,
   Role,
   RoomStateInfo,
@@ -21,7 +22,7 @@ export interface NetCallbacks {
   onGoalScored: (team: Team, scorerName: string | null, scoreBlue: number, scoreRed: number) => void;
   onPowerupPicked: (playerId: string, playerName: string, team: Team, powerupType: PowerupType) => void;
   onSimFx: (kind: 'kick' | 'pass' | 'tackle' | 'catch' | 'volley' | 'skill', x: number, z: number, power?: number) => void;
-  onMatchEnded: (winner: Team | null, scoreBlue: number, scoreRed: number) => void;
+  onMatchEnded: (winner: Team | null, scoreBlue: number, scoreRed: number, players: PlayerSnapshot[]) => void;
 }
 
 const RECONNECT_STORAGE_KEY = 'football_reconnect_session';
@@ -113,7 +114,7 @@ export class NetClient {
           break;
         case 'match_ended':
           this.clearReconnectInfo();
-          this.callbacks.onMatchEnded(msg.winner, msg.scoreBlue, msg.scoreRed);
+          this.callbacks.onMatchEnded(msg.winner, msg.scoreBlue, msg.scoreRed, msg.players);
           break;
       }
     });

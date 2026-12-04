@@ -48,6 +48,13 @@ export interface Quat {
   w: number;
 }
 
+export interface PlayerStats {
+  goals: number;
+  assists: number;
+  saves: number;
+  tackles: number;
+}
+
 export interface PlayerSnapshot {
   id: string;
   name: string;
@@ -75,6 +82,7 @@ export interface PlayerSnapshot {
   diveCooldown: number;
   gkHoldTimer: number;
   activeBuff: PowerupType | null;
+  stats: PlayerStats;
 }
 
 export interface BallSnapshot {

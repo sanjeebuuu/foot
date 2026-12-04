@@ -8,6 +8,7 @@ import {
   MAX_STAMINA,
   PlayerInput,
   PlayerSnapshot,
+  PowerupType,
   Role,
   STAMINA_DRAIN_SPRINT,
   STAMINA_MIN_SPRINT,
@@ -41,11 +42,12 @@ export interface PredictedLocalState {
   sprinting: boolean;
   role: Role;
   team: Team;
+  activeBuff: PowerupType | null;
 }
 
 /**
  * Handles client-side prediction + reconciliation for the local player
- * and 100ms buffered snapshot interpolation for remote players & ball.
+ * and server-clock-synced snapshot interpolation for remote players & ball.
  */
 export class StateSync {
   private buffer: BufferedSnapshot[] = [];
@@ -54,6 +56,7 @@ export class StateSync {
   private errX = 0;
   private errZ = 0;
   private localId = '';
+  private clockOffsetMs: number | null = null;
 
   // Pre-allocated scratch quaternions for zero-GC interpolation
   private qA = new THREE.Quaternion();
@@ -67,10 +70,24 @@ export class StateSync {
     this.localState = null;
     this.errX = 0;
     this.errZ = 0;
+    this.clockOffsetMs = null;
   }
 
   public pushSnapshot(snapshot: MatchSnapshot): void {
     const now = performance.now();
+    // Smooth server-client clock offset to remove packet arrival jitter from interpolation
+    const sampleOffset = snapshot.serverTime - now;
+    if (this.clockOffsetMs === null) {
+      this.clockOffsetMs = sampleOffset;
+    } else {
+      const diff = sampleOffset - this.clockOffsetMs;
+      if (Math.abs(diff) > 250) {
+        this.clockOffsetMs = sampleOffset;
+      } else {
+        this.clockOffsetMs += diff * 0.1;
+      }
+    }
+
     this.buffer.push({ recvTime: now, snapshot });
     if (this.buffer.length > 35) {
       this.buffer.shift();
@@ -80,7 +97,6 @@ export class StateSync {
     if (!serverLocal) return;
 
     const ackSeq = snapshot.lastProcessedSeq[this.localId] ?? 0;
-    // Drop acknowledged inputs
     while (this.pendingInputs.length > 0 && this.pendingInputs[0]!.seq <= ackSeq) {
       this.pendingInputs.shift();
     }
@@ -88,10 +104,10 @@ export class StateSync {
     const prevX = this.localState?.x ?? serverLocal.x;
     const prevZ = this.localState?.z ?? serverLocal.z;
 
-    // Reconcile from authoritative server state if playing (skip prediction override during dive/tackle/stun/kickoff)
     const canPredict =
       (snapshot.phase === 'playing' || snapshot.phase === 'golden_goal') &&
       serverLocal.tackleTimer <= 0 &&
+      serverLocal.skillTimer <= 0 &&
       serverLocal.diveTimer <= 0 &&
       serverLocal.recoveryTimer <= 0;
 
@@ -106,6 +122,7 @@ export class StateSync {
       sprinting: false,
       role: serverLocal.role,
       team: serverLocal.team,
+      activeBuff: serverLocal.activeBuff,
     };
 
     if (canPredict) {
@@ -114,16 +131,19 @@ export class StateSync {
       }
     }
 
-    // Smooth visual error offset instead of hard snap (unless teleported e.g. kickoff)
     const dx = prevX - reconciled.x;
     const dz = prevZ - reconciled.z;
     const jumpDist = Math.hypot(dx, dz);
     if (jumpDist > 3.0) {
       this.errX = 0;
       this.errZ = 0;
-    } else {
+    } else if (jumpDist > 0.015) {
       this.errX = dx;
       this.errZ = dz;
+    } else {
+      // Tiny floating-point difference: don't introduce laggy smoothing offset
+      this.errX = 0;
+      this.errZ = 0;
     }
 
     this.localState = reconciled;
@@ -148,7 +168,7 @@ export class StateSync {
 
   public getLocalRenderPos(out: { x: number; y: number; z: number; yaw: number }, frameDt: number): boolean {
     if (!this.localState) return false;
-    const decay = Math.exp(-16 * frameDt);
+    const decay = Math.exp(-22 * frameDt);
     this.errX *= decay;
     this.errZ *= decay;
     out.x = this.localState.x + this.errX;
@@ -159,7 +179,7 @@ export class StateSync {
   }
 
   /**
-   * Computes interpolated remote player positions and ball transform using ~100ms buffer.
+   * Computes interpolated remote player positions and ball transform on smoothed serverTime.
    */
   public sampleInterpolated(
     ballPosOut: THREE.Vector3,
@@ -178,25 +198,46 @@ export class StateSync {
       return s;
     }
 
-    const renderTime = performance.now() - INTERP_BUFFER_MS;
-    let idxA = len - 2;
-    let idxB = len - 1;
+    const estServerNow = performance.now() + (this.clockOffsetMs ?? 0);
+    const renderServerTime = estServerNow - INTERP_BUFFER_MS;
+    const newest = this.buffer[len - 1]!.snapshot;
 
+    // If slightly ahead of newest snapshot, lightly extrapolate (capped at 40ms) to avoid stutter
+    if (renderServerTime >= newest.serverTime) {
+      const extraSec = Math.min(0.04, (renderServerTime - newest.serverTime) / 1000);
+      ballPosOut.set(
+        newest.ball.x + newest.ball.vx * extraSec,
+        Math.max(0.36, newest.ball.y + newest.ball.vy * extraSec),
+        newest.ball.z + newest.ball.vz * extraSec
+      );
+      ballQuatOut.set(newest.ball.qx, newest.ball.qy, newest.ball.qz, newest.ball.qw);
+      for (let i = 0; i < newest.players.length; i++) {
+        const p = newest.players[i]!;
+        onPlayer(p, p.x + p.vx * extraSec, p.y, p.z + p.vz * extraSec, p.yaw);
+      }
+      return newest;
+    }
+
+    let idxA = 0;
+    let idxB = 1;
     for (let i = 0; i < len - 1; i++) {
-      if (this.buffer[i]!.recvTime <= renderTime && this.buffer[i + 1]!.recvTime >= renderTime) {
+      if (
+        this.buffer[i]!.snapshot.serverTime <= renderServerTime &&
+        this.buffer[i + 1]!.snapshot.serverTime >= renderServerTime
+      ) {
         idxA = i;
         idxB = i + 1;
         break;
       }
     }
 
-    const frameA = this.buffer[idxA]!;
-    const frameB = this.buffer[idxB]!;
-    const span = frameB.recvTime - frameA.recvTime;
-    const t = span > 0.001 ? Math.max(0, Math.min(1, (renderTime - frameA.recvTime) / span)) : 1;
+    const snapA = this.buffer[idxA]!.snapshot;
+    const snapB = this.buffer[idxB]!.snapshot;
+    const span = snapB.serverTime - snapA.serverTime;
+    const t = span > 0.001 ? Math.max(0, Math.min(1, (renderServerTime - snapA.serverTime) / span)) : 1;
 
-    const aBall = frameA.snapshot.ball;
-    const bBall = frameB.snapshot.ball;
+    const aBall = snapA.ball;
+    const bBall = snapB.ball;
     ballPosOut.set(
       aBall.x + (bBall.x - aBall.x) * t,
       aBall.y + (bBall.y - aBall.y) * t,
@@ -207,8 +248,8 @@ export class StateSync {
     this.qOut.slerpQuaternions(this.qA, this.qB, t);
     ballQuatOut.copy(this.qOut);
 
-    const bPlayers = frameB.snapshot.players;
-    const aPlayers = frameA.snapshot.players;
+    const bPlayers = snapB.players;
+    const aPlayers = snapA.players;
     for (let i = 0; i < bPlayers.length; i++) {
       const pb = bPlayers[i]!;
       let pa: PlayerSnapshot | undefined;
@@ -229,7 +270,7 @@ export class StateSync {
       }
     }
 
-    return frameB.snapshot;
+    return snapB;
   }
 
   private integrateLocal(st: PredictedLocalState, inp: PlayerInput, dt: number): void {
@@ -242,7 +283,11 @@ export class StateSync {
     }
 
     const wantsSprint = inp.sprint && mag > 0.1;
-    if (wantsSprint && (st.sprinting ? st.stamina > 0.5 : st.stamina >= STAMINA_MIN_SPRINT)) {
+    const hasSpeedBuff = st.activeBuff === 'speed';
+    if (hasSpeedBuff) {
+      st.sprinting = wantsSprint;
+      st.stamina = MAX_STAMINA;
+    } else if (wantsSprint && (st.sprinting ? st.stamina > 0.5 : st.stamina >= STAMINA_MIN_SPRINT)) {
       st.sprinting = true;
       st.stamina = Math.max(0, st.stamina - STAMINA_DRAIN_SPRINT * dt);
     } else {
@@ -250,7 +295,8 @@ export class StateSync {
       st.stamina = Math.min(MAX_STAMINA, st.stamina + STAMINA_REGEN_RATE * dt);
     }
 
-    const speed = st.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const baseSpeed = st.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const speed = hasSpeedBuff ? baseSpeed * 1.38 : baseSpeed;
     const hasInput = mag > 0.05;
     const targetVx = hasInput ? moveX * speed : 0;
     const targetVz = hasInput ? moveZ * speed : 0;

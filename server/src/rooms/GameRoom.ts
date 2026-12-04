@@ -260,10 +260,14 @@ export class GameRoom {
       shootHold: Boolean(rawInput.shootHold),
       lofted: Boolean(rawInput.lofted),
       curve: clampUnit(rawInput.curve),
-      tackle: Boolean(rawInput.tackle),
+      // Preserve unconsumed one-shot edge triggers if multiple inputs arrive before the next 60Hz tick
+      tackle: Boolean(rawInput.tackle) || p.latestInput.tackle,
       press: Boolean(rawInput.press),
-      skillMove: Boolean(rawInput.skillMove),
-      dive: rawInput.dive === 1 || rawInput.dive === 2 || rawInput.dive === 3 ? rawInput.dive : 0,
+      skillMove: Boolean(rawInput.skillMove) || p.latestInput.skillMove,
+      dive:
+        rawInput.dive === 1 || rawInput.dive === 2 || rawInput.dive === 3
+          ? rawInput.dive
+          : p.latestInput.dive,
     };
 
     this.sim.applyInput(playerId, cleanInput);
@@ -367,6 +371,14 @@ export class GameRoom {
     while (this.accumulator >= FIXED_DT) {
       this.bots.generateInputs(this.sim);
       this.sim.step(FIXED_DT);
+      // Clear consumed one-shot edge triggers after each stepped simulation tick
+      for (const sp of this.sim.players.values()) {
+        if (!sp.isBot) {
+          sp.latestInput.tackle = false;
+          sp.latestInput.skillMove = false;
+          sp.latestInput.dive = 0;
+        }
+      }
       this.accumulator -= FIXED_DT;
 
       const events = this.sim.drainEvents();
@@ -409,6 +421,7 @@ export class GameRoom {
             winner: this.sim.winner,
             scoreBlue: this.sim.scoreBlue,
             scoreRed: this.sim.scoreRed,
+            players: this.sim.getSnapshot(now).players,
           });
           this.broadcastRoomUpdate();
         }

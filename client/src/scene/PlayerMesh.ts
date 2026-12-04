@@ -272,19 +272,16 @@ export function drawNameplate(
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  ctx.fillStyle = isLocal ? 'rgba(250, 204, 21, 0.92)' : 'rgba(15, 23, 42, 0.78)';
-  ctx.beginPath();
-  ctx.roundRect(18, 12, canvas.width - 36, 40, 10);
-  ctx.fill();
-
-  ctx.strokeStyle = team === 'blue' ? '#60a5fa' : '#f87171';
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  ctx.fillStyle = isLocal ? '#0f172a' : '#f8fafc';
-  ctx.font = 'bold 22px system-ui, sans-serif';
+  ctx.font = 'bold 24px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(name.slice(0, 14), canvas.width / 2, 33);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 5;
+  ctx.strokeStyle = 'rgba(2, 6, 23, 0.88)';
+  const label = name.slice(0, 14);
+  ctx.strokeText(label, canvas.width / 2, 32);
+
+  ctx.fillStyle = isLocal ? '#fde047' : team === 'blue' ? '#93c5fd' : '#fca5a5';
+  ctx.fillText(label, canvas.width / 2, 32);
   texture.needsUpdate = true;
 }

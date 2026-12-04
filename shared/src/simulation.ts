@@ -75,6 +75,7 @@ import type {
   MatchSnapshot,
   PlayerInput,
   PlayerSnapshot,
+  PlayerStats,
   PowerupOrb,
   PowerupType,
   Role,
@@ -122,6 +123,7 @@ export interface SimPlayer {
   gkHoldTimer: number;
   activeBuff: PowerupType | null;
   buffTimer: number;
+  stats: PlayerStats;
   lastSeq: number;
   latestInput: PlayerInput;
 }
@@ -219,6 +221,8 @@ export class MatchSimulation {
   public ballCurve = 0;
   public lastTouchPlayerId: string | null = null;
   public lastTouchTeam: Team | null = null;
+  public prevTouchPlayerId: string | null = null;
+  public prevTouchTeam: Team | null = null;
 
   public powerups: PowerupOrb[] = [];
   private powerupSpawnTimer = 6.0;
@@ -297,6 +301,7 @@ export class MatchSimulation {
         gkHoldTimer: 0,
         activeBuff: null,
         buffTimer: 0,
+        stats: { goals: 0, assists: 0, saves: 0, tackles: 0 },
         lastSeq: 0,
         latestInput: { ...DEFAULT_INPUT, aimYaw: spawn.yaw },
       });
@@ -316,6 +321,11 @@ export class MatchSimulation {
     this.winner = null;
     this.lastTouchPlayerId = null;
     this.lastTouchTeam = null;
+    this.prevTouchPlayerId = null;
+    this.prevTouchTeam = null;
+    for (const p of this.players.values()) {
+      p.stats = { goals: 0, assists: 0, saves: 0, tackles: 0 };
+    }
     this.resetKickoff(true);
     this.events.push({ type: 'whistle' });
   }
@@ -878,8 +888,7 @@ export class MatchSimulation {
       if (this.ballOwnerId === p.id) {
         this.ballOwnerId = null;
       }
-      this.lastTouchPlayerId = p.id;
-      this.lastTouchTeam = p.team;
+      this.recordTouch(p.id, p.team);
       this.ballBody.setLinvel(
         { x: p.skillDirX * 15.8, y: 5.6, z: p.skillDirZ * 15.8 },
         true
@@ -932,8 +941,7 @@ export class MatchSimulation {
       this.ballOwnerId = null;
     }
     this.ballCurve = curve;
-    this.lastTouchPlayerId = p.id;
-    this.lastTouchTeam = p.team;
+    this.recordTouch(p.id, p.team);
 
     const bp = this.ballBody.translation();
     // Ensure ball starts just outside player radius in kick direction
@@ -1003,9 +1011,9 @@ export class MatchSimulation {
           victim.hasBall = false;
           victim.regrabCooldown = DRIBBLE_REGRAB_COOLDOWN * 2;
           victim.recoveryTimer = TACKLE_STUN_VICTIM;
+          tackler.stats.tackles += 1;
           this.ballOwnerId = null;
-          this.lastTouchPlayerId = tackler.id;
-          this.lastTouchTeam = tackler.team;
+          this.recordTouch(tackler.id, tackler.team);
 
           // Dislodge ball forward in tackler's direction
           this.ballBody.setLinvel(
@@ -1027,8 +1035,7 @@ export class MatchSimulation {
     // Tackling a loose ball directly
     if (this.ballOwnerId === null && ballDist <= TACKLE_REACH && bp.y <= 1.2) {
       tackler.tackleHit = true;
-      this.lastTouchPlayerId = tackler.id;
-      this.lastTouchTeam = tackler.team;
+      this.recordTouch(tackler.id, tackler.team);
       this.ballBody.setLinvel(
         { x: tackler.tackleDirX * 13.5, y: 1.4, z: tackler.tackleDirZ * 13.5 },
         true
@@ -1142,8 +1149,10 @@ export class MatchSimulation {
             gk.y = 0;
             gk.vy = 0;
             this.ballOwnerId = gk.id;
-            this.lastTouchPlayerId = gk.id;
-            this.lastTouchTeam = gk.team;
+            if (this.lastTouchTeam && this.lastTouchTeam !== gk.team) {
+              gk.stats.saves += 1;
+            }
+            this.recordTouch(gk.id, gk.team);
             this.events.push({ type: 'catch', playerId: gk.id, team: gk.team });
             return;
           }
@@ -1195,8 +1204,10 @@ export class MatchSimulation {
 
       if (dist3D <= catchReach) {
         // Keeper catches or deflects!
-        this.lastTouchPlayerId = p.id;
-        this.lastTouchTeam = p.team;
+        if (this.lastTouchTeam && this.lastTouchTeam !== p.team) {
+          p.stats.saves += 1;
+        }
+        this.recordTouch(p.id, p.team);
         if (p.diveTimer > 0 && ballSpeed > 18) {
           // Powerful shot while diving: parry away!
           const parryX = p.team === 'blue' ? 1 : -1;
@@ -1239,8 +1250,7 @@ export class MatchSimulation {
       if (closest) {
         closest.hasBall = true;
         this.ballOwnerId = closest.id;
-        this.lastTouchPlayerId = closest.id;
-        this.lastTouchTeam = closest.team;
+        this.recordTouch(closest.id, closest.team);
         return;
       }
     }
@@ -1271,10 +1281,18 @@ export class MatchSimulation {
             },
             true
           );
-          this.lastTouchPlayerId = p.id;
-          this.lastTouchTeam = p.team;
+          this.recordTouch(p.id, p.team);
         }
       }
+    }
+  }
+
+  private recordTouch(playerId: string, team: Team): void {
+    if (this.lastTouchPlayerId !== playerId) {
+      this.prevTouchPlayerId = this.lastTouchPlayerId;
+      this.prevTouchTeam = this.lastTouchTeam;
+      this.lastTouchPlayerId = playerId;
+      this.lastTouchTeam = team;
     }
   }
 
@@ -1288,6 +1306,14 @@ export class MatchSimulation {
     const scorer = this.lastTouchPlayerId ? this.players.get(this.lastTouchPlayerId) : null;
     this.lastScorerTeam = scoringTeam;
     this.lastScorerName = scorer && scorer.team === scoringTeam ? scorer.name : null;
+
+    if (scorer && scorer.team === scoringTeam) {
+      scorer.stats.goals += 1;
+      if (this.prevTouchPlayerId && this.prevTouchPlayerId !== scorer.id && this.prevTouchTeam === scoringTeam) {
+        const assister = this.players.get(this.prevTouchPlayerId);
+        if (assister) assister.stats.assists += 1;
+      }
+    }
 
     this.ballOwnerId = null;
     for (const p of this.players.values()) {
@@ -1350,6 +1376,7 @@ export class MatchSimulation {
         diveCooldown: p.diveCooldown,
         gkHoldTimer: p.gkHoldTimer,
         activeBuff: p.activeBuff,
+        stats: { ...p.stats },
       });
     }
 

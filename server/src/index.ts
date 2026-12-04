@@ -51,6 +51,10 @@ async function main(): Promise<void> {
   const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws: WebSocket) => {
+    // Disable Nagle's algorithm so 60Hz/30Hz game packets send immediately
+    const sock = (ws as unknown as { _socket?: { setNoDelay?: (noDelay: boolean) => void } })._socket;
+    sock?.setNoDelay?.(true);
+
     const session: ClientSession = {
       playerId: crypto.randomUUID(),
       playerName: 'Player',
