@@ -83,6 +83,21 @@ test('Milestone 2 & 3: core mechanics, dribble, pass assist, shoot, tackle, pres
   const passVel = sim.ballBody.linvel();
   assert.ok(passVel.x > 8 && passVel.z > 0.5, `Pass should assist toward b2 (+X, +Z), got (${passVel.x}, ${passVel.z})`);
 
+  // 3b. Lofted pass (R) pops ball in an arc toward teammate
+  sim.ballBody.setTranslation({ x: 0.7, y: 0.36, z: 0 }, true);
+  sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  b1.x = 0;
+  b1.z = 0;
+  b1.regrabCooldown = 0;
+  stepSeconds(sim, 0.1);
+  assert.equal(sim.ballOwnerId, 'b1');
+  sim.applyInput('b1', makeInput({ aimYaw: 0, passHold: true, lofted: true }));
+  stepSeconds(sim, 0.3);
+  sim.applyInput('b1', makeInput({ aimYaw: 0, passHold: false, lofted: true }));
+  stepSeconds(sim, FIXED_DT);
+  const loftPassVel = sim.ballBody.linvel();
+  assert.ok(loftPassVel.x > 8 && loftPassVel.y > 4.5, `Lofted pass should have arc & forward velocity, got (${loftPassVel.x}, ${loftPassVel.y})`);
+
   // 4. Cannot pass/shoot without ball, and holding shoot pauses shooter to aim while others keep moving
   b1.hasBall = false;
   sim.ballOwnerId = null;

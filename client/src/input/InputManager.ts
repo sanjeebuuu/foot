@@ -91,7 +91,7 @@ export class InputManager {
     const moveZ = rawForward * sin + rawRight * cos;
 
     const sprint = this.enabled && (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
-    const passHold = this.enabled && this.keys.has('KeyE');
+    const passHold = this.enabled && (this.keys.has('KeyE') || this.keys.has('KeyR'));
     const lofted =
       this.enabled &&
       (this.mouseButtons.has(2) || this.keys.has('KeyR') || this.keys.has('ControlLeft'));

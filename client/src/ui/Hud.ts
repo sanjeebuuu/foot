@@ -98,9 +98,10 @@ export class Hud {
             <span>Move</span><span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span>
             <span>Aim / Camera</span><span><kbd>Click</kbd> lock mouse</span>
             <span>Sprint</span><span><kbd>Shift</kbd></span>
-            <span>Pass (hold/release)</span><span><kbd>E</kbd></span>
+            <span>Pass (ground)</span><span><kbd>E</kbd></span>
+            <span>Lofted Pass</span><span><kbd>R</kbd></span>
             <span>Shoot (hold/release)</span><span><kbd>Space</kbd> or <kbd>LMB</kbd></span>
-            <span>Lofted Shot</span><span><kbd>RMB</kbd> (or <kbd>R</kbd>/<kbd>Ctrl</kbd> + Shoot)</span>
+            <span>Lofted Shot</span><span><kbd>RMB</kbd> (or <kbd>Ctrl</kbd> + Shoot)</span>
             <span>Tackle</span><span><kbd>Q</kbd></span>
             <span>Skill Flick / Dash</span><span><kbd>V</kbd></span>
             <span>One-Touch Volley</span><span><kbd>Space</kbd>/<kbd>LMB</kbd> near airborne ball</span>

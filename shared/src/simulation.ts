@@ -713,7 +713,7 @@ export class MatchSimulation {
           if (inp.shootHold && !p.prevShootHold) {
             this.executeVolley(p, inp.aimYaw, inp.lofted);
           } else if (inp.passHold && !p.prevPassHold) {
-            this.executePass(p, 0.45, inp.aimYaw);
+            this.executePass(p, 0.5, inp.aimYaw, inp.lofted);
           }
         }
       }
@@ -743,10 +743,11 @@ export class MatchSimulation {
         p.chargeTime = 0;
       }
       p.chargeTime = Math.min(PASS_CHARGE_TIME, p.chargeTime + dt);
+      p.chargeLofted = inp.lofted;
     } else if (p.chargeType === 'pass') {
       // Released pass!
       const ratio = Math.min(1, p.chargeTime / PASS_CHARGE_TIME);
-      this.executePass(p, ratio, inp.aimYaw);
+      this.executePass(p, ratio, inp.aimYaw, p.chargeLofted || inp.lofted);
       p.chargeType = 'none';
       p.chargeTime = 0;
     }
@@ -762,7 +763,7 @@ export class MatchSimulation {
     return dist <= DRIBBLE_PICKUP_DIST * 1.25 && bp.y <= DRIBBLE_PICKUP_MAX_BALL_HEIGHT + 0.4;
   }
 
-  private executePass(p: SimPlayer, chargeRatio: number, aimYaw: number): void {
+  private executePass(p: SimPlayer, chargeRatio: number, aimYaw: number, lofted = false): void {
     let dirX = Math.cos(aimYaw);
     let dirZ = Math.sin(aimYaw);
 
@@ -802,8 +803,10 @@ export class MatchSimulation {
     dirX /= norm;
     dirZ /= norm;
 
-    const power = PASS_MIN_POWER + (PASS_MAX_POWER - PASS_MIN_POWER) * chargeRatio;
-    this.launchBall(p, dirX * power, 0.7, dirZ * power, Math.atan2(dirZ, dirX));
+    const basePower = PASS_MIN_POWER + (PASS_MAX_POWER - PASS_MIN_POWER) * chargeRatio;
+    const power = lofted ? basePower * 1.12 : basePower;
+    const vy = lofted ? 5.2 + 3.2 * chargeRatio : 0.7;
+    this.launchBall(p, dirX * power, vy, dirZ * power, Math.atan2(dirZ, dirX));
     this.events.push({ type: 'pass', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
   }
 
