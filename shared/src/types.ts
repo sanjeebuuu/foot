@@ -28,6 +28,7 @@ export interface PlayerInput {
   passHold: boolean;
   shootHold: boolean;
   lofted: boolean;
+  curve: number; // -1 (curl left) .. 1 (curl right)
   tackle: boolean;
   press: boolean;
   skillMove: boolean;
@@ -63,6 +64,7 @@ export interface PlayerSnapshot {
   hasBall: boolean;
   chargeType: 'none' | 'pass' | 'shoot';
   chargeRatio: number;
+  curveRatio: number;
   tackleTimer: number; // >0 while lunging
   recoveryTimer: number; // >0 while recovering/stunned
   tackleCooldown: number;

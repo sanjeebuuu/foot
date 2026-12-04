@@ -15,6 +15,7 @@ export class InputManager {
 
   private aimYaw = 0;
   private lastMouseDeltaX = 0;
+  private curveAccum = 0;
   private pointerLocked = false;
   private pendingTackle = false;
   private pendingSkill = false;
@@ -40,6 +41,7 @@ export class InputManager {
       this.pendingTackle = false;
       this.pendingSkill = false;
       this.pendingDive = 0;
+      this.curveAccum = 0;
       if (document.pointerLockElement === this.canvas) {
         document.exitPointerLock?.();
       }
@@ -100,6 +102,15 @@ export class InputManager {
       (this.keys.has('Space') || this.mouseButtons.has(0) || this.mouseButtons.has(2));
     const press = this.enabled && this.keys.has('KeyF');
 
+    let curve = 0;
+    if (shootHold) {
+      if (this.keys.has('KeyZ')) this.curveAccum = Math.max(-1, this.curveAccum - 0.06);
+      else if (this.keys.has('KeyX')) this.curveAccum = Math.min(1, this.curveAccum + 0.06);
+      curve = this.curveAccum;
+    } else {
+      this.curveAccum = 0;
+    }
+
     const tackle = this.enabled && this.pendingTackle;
     this.pendingTackle = false;
 
@@ -119,6 +130,7 @@ export class InputManager {
       passHold,
       shootHold,
       lofted,
+      curve,
       tackle,
       press,
       skillMove,
@@ -192,7 +204,11 @@ export class InputManager {
     if (!this.enabled) return;
     if (this.pointerLocked) {
       this.lastMouseDeltaX = e.movementX;
-      this.aimYaw += e.movementX * 0.0032;
+      if (this.keys.has('ControlLeft') && (this.keys.has('Space') || this.mouseButtons.has(0) || this.mouseButtons.has(2))) {
+        this.curveAccum = Math.max(-1, Math.min(1, this.curveAccum + e.movementX * 0.008));
+      } else {
+        this.aimYaw += e.movementX * 0.0032;
+      }
     }
   };
 

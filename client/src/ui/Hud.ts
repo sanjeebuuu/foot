@@ -102,6 +102,7 @@ export class Hud {
             <span>Lofted Pass</span><span><kbd>R</kbd></span>
             <span>Shoot (hold/release)</span><span><kbd>Space</kbd> or <kbd>LMB</kbd></span>
             <span>Lofted Shot</span><span><kbd>RMB</kbd> (or <kbd>Ctrl</kbd> + Shoot)</span>
+            <span>Finesse / Curve Shot</span><span>Hold <kbd>Z</kbd> / <kbd>X</kbd> while shooting</span>
             <span>Tackle</span><span><kbd>Q</kbd></span>
             <span>Skill Flick / Dash</span><span><kbd>V</kbd></span>
             <span>One-Touch Volley</span><span><kbd>Space</kbd>/<kbd>LMB</kbd> near airborne ball</span>
@@ -230,7 +231,11 @@ export class Hud {
 
     if (localPlayer.chargeType !== 'none') {
       this.chargeWrapEl.classList.remove('hidden');
-      this.chargeLabelEl.textContent = localPlayer.chargeType === 'shoot' ? 'SHOOT POWER' : 'PASS POWER';
+      let label = localPlayer.chargeType === 'shoot' ? 'SHOOT POWER' : 'PASS POWER';
+      if (localPlayer.chargeType === 'shoot' && Math.abs(localPlayer.curveRatio) > 0.05) {
+        label += localPlayer.curveRatio < 0 ? ' • ◄ CURL' : ' • CURL ►';
+      }
+      this.chargeLabelEl.textContent = label;
       this.chargeFillEl.style.width = `${Math.min(100, Math.round(localPlayer.chargeRatio * 100))}%`;
     } else {
       this.chargeWrapEl.classList.add('hidden');

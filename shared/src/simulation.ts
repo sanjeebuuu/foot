@@ -7,6 +7,7 @@ import {
   DRIBBLE_PICKUP_MAX_BALL_HEIGHT,
   DRIBBLE_PICKUP_MAX_BALL_SPEED,
   DRIBBLE_REGRAB_COOLDOWN,
+  FINESSE_CURVE_STRENGTH,
   GK_CATCH_RADIUS,
   GK_DIVE_COOLDOWN,
   GK_DIVE_DURATION,
@@ -100,6 +101,7 @@ export interface SimPlayer {
   chargeType: 'none' | 'pass' | 'shoot';
   chargeTime: number;
   chargeLofted: boolean;
+  chargeCurve: number;
   prevPassHold: boolean;
   prevShootHold: boolean;
   tackleTimer: number;
@@ -153,6 +155,7 @@ const DEFAULT_INPUT: PlayerInput = {
   passHold: false,
   shootHold: false,
   lofted: false,
+  curve: 0,
   tackle: false,
   press: false,
   skillMove: false,
@@ -213,6 +216,7 @@ export class MatchSimulation {
   public winner: Team | null = null;
 
   public ballOwnerId: string | null = null;
+  public ballCurve = 0;
   public lastTouchPlayerId: string | null = null;
   public lastTouchTeam: Team | null = null;
 
@@ -272,6 +276,7 @@ export class MatchSimulation {
         chargeType: 'none',
         chargeTime: 0,
         chargeLofted: false,
+        chargeCurve: 0,
         prevPassHold: false,
         prevShootHold: false,
         tackleTimer: 0,
@@ -317,6 +322,7 @@ export class MatchSimulation {
 
   public resetKickoff(freeze: boolean): void {
     this.ballOwnerId = null;
+    this.ballCurve = 0;
     this.ballBody.setTranslation({ x: 0, y: BALL_RADIUS + 0.12, z: 0 }, true);
     this.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -445,6 +451,7 @@ export class MatchSimulation {
     // Dribble / loose ball interactions & powerups
     if (canMovePlayers) {
       this.stepBallInteraction(dt);
+      this.stepBallCurve(dt);
       this.stepPowerups(dt);
     }
 
@@ -728,15 +735,19 @@ export class MatchSimulation {
       if (p.chargeType !== 'shoot') {
         p.chargeType = 'shoot';
         p.chargeTime = 0;
+        p.chargeCurve = 0;
       }
       p.chargeTime = Math.min(SHOOT_CHARGE_TIME, p.chargeTime + dt);
       p.chargeLofted = inp.lofted;
+      p.chargeCurve = Math.max(-1, Math.min(1, inp.curve));
     } else if (p.chargeType === 'shoot') {
       // Released shoot!
       const ratio = Math.min(1, p.chargeTime / SHOOT_CHARGE_TIME);
-      this.executeShot(p, ratio, p.chargeLofted || inp.lofted, inp.aimYaw);
+      const curveVal = Math.abs(inp.curve) > Math.abs(p.chargeCurve) ? inp.curve : p.chargeCurve;
+      this.executeShot(p, ratio, p.chargeLofted || inp.lofted, inp.aimYaw, curveVal);
       p.chargeType = 'none';
       p.chargeTime = 0;
+      p.chargeCurve = 0;
     } else if (inp.passHold) {
       if (p.chargeType !== 'pass') {
         p.chargeType = 'pass';
@@ -810,7 +821,13 @@ export class MatchSimulation {
     this.events.push({ type: 'pass', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
   }
 
-  private executeShot(p: SimPlayer, chargeRatio: number, lofted: boolean, aimYaw: number): void {
+  private executeShot(
+    p: SimPlayer,
+    chargeRatio: number,
+    lofted: boolean,
+    aimYaw: number,
+    curve = 0
+  ): void {
     const dirX = Math.cos(aimYaw);
     const dirZ = Math.sin(aimYaw);
     const curved = Math.pow(Math.max(0, Math.min(1, chargeRatio)), 1.15);
@@ -821,8 +838,9 @@ export class MatchSimulation {
       p.buffTimer = 0;
     }
     const vy = (lofted ? SHOOT_LOFTED_LIFT : SHOOT_DEFAULT_LIFT) * (0.5 + 0.5 * curved);
+    const clampedCurve = Math.max(-1, Math.min(1, curve));
 
-    this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw);
+    this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw, clampedCurve);
     this.events.push({ type: 'kick', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
   }
 
@@ -899,13 +917,21 @@ export class MatchSimulation {
     p.gkHoldTimer = 0;
   }
 
-  private launchBall(p: SimPlayer, vx: number, vy: number, vz: number, faceYaw: number): void {
+  private launchBall(
+    p: SimPlayer,
+    vx: number,
+    vy: number,
+    vz: number,
+    faceYaw: number,
+    curve = 0
+  ): void {
     p.hasBall = false;
     p.regrabCooldown = DRIBBLE_REGRAB_COOLDOWN;
     p.yaw = faceYaw;
     if (this.ballOwnerId === p.id) {
       this.ballOwnerId = null;
     }
+    this.ballCurve = curve;
     this.lastTouchPlayerId = p.id;
     this.lastTouchTeam = p.team;
 
@@ -924,8 +950,8 @@ export class MatchSimulation {
     }
 
     this.ballBody.setLinvel({ x: vx, y: vy, z: vz }, true);
-    // Light visual spin matching travel direction
-    this.ballBody.setAngvel({ x: -vz * 0.8, y: 0, z: vx * 0.8 }, true);
+    // Spin around Y reflects finesse curve + rolling spin
+    this.ballBody.setAngvel({ x: -vz * 0.8, y: curve * 14, z: vx * 0.8 }, true);
   }
 
   private releaseDribble(p: SimPlayer, vx: number, vz: number, cooldown: number): void {
@@ -1313,6 +1339,7 @@ export class MatchSimulation {
         hasBall: p.hasBall,
         chargeType: p.chargeType,
         chargeRatio,
+        curveRatio: p.chargeCurve,
         tackleTimer: p.tackleTimer,
         recoveryTimer: p.recoveryTimer,
         tackleCooldown: p.tackleCooldown,
@@ -1357,6 +1384,28 @@ export class MatchSimulation {
       ball,
       powerups: this.powerups,
     };
+  }
+
+  private stepBallCurve(dt: number): void {
+    if (this.ballOwnerId !== null || Math.abs(this.ballCurve) < 0.02) {
+      if (this.ballOwnerId !== null) this.ballCurve = 0;
+      return;
+    }
+    const bv = this.ballBody.linvel();
+    const speedXZ = Math.hypot(bv.x, bv.z);
+    if (speedXZ < 4.5) {
+      this.ballCurve = 0;
+      return;
+    }
+    // Lateral Magnus-style bend perpendicular to horizontal travel direction
+    const perpX = -bv.z / speedXZ;
+    const perpZ = bv.x / speedXZ;
+    const accel = this.ballCurve * FINESSE_CURVE_STRENGTH * dt;
+    this.ballBody.setLinvel(
+      { x: bv.x + perpX * accel, y: bv.y, z: bv.z + perpZ * accel },
+      true
+    );
+    this.ballCurve *= Math.exp(-0.5 * dt);
   }
 
   private stepPowerups(dt: number): void {

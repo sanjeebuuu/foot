@@ -21,6 +21,7 @@ function makeInput(overrides: Partial<PlayerInput> = {}): PlayerInput {
     passHold: false,
     shootHold: false,
     lofted: false,
+    curve: 0,
     tackle: false,
     press: false,
     skillMove: false,
@@ -124,6 +125,21 @@ test('Milestone 2 & 3: core mechanics, dribble, pass assist, shoot, tackle, pres
   stepSeconds(sim, FIXED_DT);
   const shotVel = sim.ballBody.linvel();
   assert.ok(shotVel.x > 14 && shotVel.y > 4, `Lofted shot should have high speed & lift, got (${shotVel.x}, ${shotVel.y})`);
+
+  // 4b. Finesse / Curve Shot bends laterally in flight
+  sim.ballBody.setTranslation({ x: 0.7, y: 0.36, z: 0 }, true);
+  sim.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  b1.x = 0;
+  b1.z = 0;
+  b1.regrabCooldown = 0;
+  b1.recoveryTimer = 0;
+  stepSeconds(sim, 0.1);
+  assert.equal(sim.ballOwnerId, 'b1');
+  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: true, curve: 1 }));
+  stepSeconds(sim, 0.4);
+  sim.applyInput('b1', makeInput({ aimYaw: 0, shootHold: false, curve: 1 }));
+  stepSeconds(sim, 0.35);
+  assert.ok(sim.ballBody.translation().z > 0.4, `Finesse shot with curve=+1 should bend toward +Z, got z=${sim.ballBody.translation().z}`);
 
   // 5. Tackle dislodges ball from opponent & Press chases opponent
   const r1 = sim.players.get('r1')!;

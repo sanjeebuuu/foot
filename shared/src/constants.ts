@@ -68,6 +68,7 @@ export const SHOOT_MIN_POWER = 14.0;
 export const SHOOT_MAX_POWER = 31.0;
 export const SHOOT_DEFAULT_LIFT = 2.6;
 export const SHOOT_LOFTED_LIFT = 8.8;
+export const FINESSE_CURVE_STRENGTH = 14.5;
 
 // Tackle & Press
 export const TACKLE_COOLDOWN = 1.6;

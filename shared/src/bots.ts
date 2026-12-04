@@ -302,6 +302,7 @@ export class BotController {
       passHold: false,
       shootHold: false,
       lofted: false,
+      curve: 0,
       tackle: false,
       press: false,
       skillMove: false,

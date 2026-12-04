@@ -259,6 +259,7 @@ export class GameRoom {
       passHold: Boolean(rawInput.passHold),
       shootHold: Boolean(rawInput.shootHold),
       lofted: Boolean(rawInput.lofted),
+      curve: clampUnit(rawInput.curve),
       tackle: Boolean(rawInput.tackle),
       press: Boolean(rawInput.press),
       skillMove: Boolean(rawInput.skillMove),
