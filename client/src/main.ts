@@ -2,7 +2,9 @@ import './style.css';
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
+  BALL_RADIUS,
   BotController,
+  DRIBBLE_OFFSET_DIST,
   FIXED_DT,
   MatchMode,
   MatchSimulation,
@@ -558,18 +560,24 @@ async function main(): Promise<void> {
 
       if (snap) {
         syncPowerups(snap.powerups, timeSec);
+        const localPlayer = snap.players.find((p) => p.id === localId);
+        const hasLocalPos = stateSync.getLocalRenderPos(localRenderScratch, 0);
+        if (snap.ball.ownerId === localId && hasLocalPos && localPlayer) {
+          const offset = localPlayer.role === 'keeper' && localPlayer.gkHoldTimer > 0 ? 0.6 : DRIBBLE_OFFSET_DIST;
+          const by = localPlayer.role === 'keeper' && localPlayer.gkHoldTimer > 0 ? 1.15 : BALL_RADIUS + 0.04;
+          ballPosScratch.set(
+            localRenderScratch.x + Math.cos(localRenderScratch.yaw) * offset,
+            by,
+            localRenderScratch.z + Math.sin(localRenderScratch.yaw) * offset
+          );
+        }
         ballMesh.position.copy(ballPosScratch);
         ballMesh.quaternion.copy(ballQuatScratch);
-        const localPlayer = snap.players.find((p) => p.id === localId);
         hud.update(snap, localPlayer, input.isPointerLocked());
         updateBallTrail(ballPosScratch.x, ballPosScratch.y, ballPosScratch.z, frameDt);
         updateFootsteps(localPlayer, frameDt);
-        const camPlayerX = stateSync.getLocalRenderPos(localRenderScratch, 0)
-          ? localRenderScratch.x
-          : localPlayer?.x ?? 0;
-        const camPlayerZ = stateSync.getLocalRenderPos(localRenderScratch, 0)
-          ? localRenderScratch.z
-          : localPlayer?.z ?? 0;
+        const camPlayerX = hasLocalPos ? localRenderScratch.x : localPlayer?.x ?? 0;
+        const camPlayerZ = hasLocalPos ? localRenderScratch.z : localPlayer?.z ?? 0;
         if (snap.phase === 'goal') {
           targetCamPos.set(ballPosScratch.x * 0.75, 8.5, 13);
           targetCamLook.set(ballPosScratch.x, 0.8, ballPosScratch.z);
