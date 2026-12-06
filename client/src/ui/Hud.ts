@@ -5,6 +5,7 @@ const POWERUP_INFO: Record<PowerupType, { label: string; desc: string }> = {
   power_shot: { label: '🔥 POWER SHOT', desc: '+45% velocity on next shot' },
   freeze_grief: { label: '❄️ FREEZE BLAST', desc: 'Froze nearby opponents for 2s!' },
   magnet_grief: { label: '🧲 BALL SNATCH', desc: 'Pulled the ball loose!' },
+  shield: { label: '🛡️ IRON SHIELD', desc: 'Deflects incoming slide tackles (7s)' },
 };
 
 export class Hud {
@@ -99,8 +100,10 @@ export class Hud {
             <span>Aim / Camera</span><span><kbd>Click</kbd> lock mouse</span>
             <span>Sprint</span><span><kbd>Shift</kbd></span>
             <span>Pass (ground)</span><span><kbd>E</kbd></span>
+            <span>Through Ball</span><span><kbd>Shift</kbd> + <kbd>E</kbd></span>
             <span>Lofted Pass</span><span><kbd>R</kbd></span>
             <span>Shoot (hold/release)</span><span><kbd>Space</kbd> or <kbd>LMB</kbd></span>
+            <span>Fake Shot Feint</span><span>Press <kbd>E</kbd> while charging shot</span>
             <span>Lofted Shot</span><span><kbd>RMB</kbd> (or <kbd>Ctrl</kbd> + Shoot)</span>
             <span>Finesse / Curve Shot</span><span>Hold <kbd>Z</kbd> / <kbd>X</kbd> while shooting</span>
             <span>Tackle</span><span><kbd>Q</kbd></span>
@@ -243,6 +246,9 @@ export class Hud {
     if (localPlayer.chargeType !== 'none') {
       this.chargeWrapEl.classList.remove('hidden');
       let label = localPlayer.chargeType === 'shoot' ? 'SHOOT POWER' : 'PASS POWER';
+      if (localPlayer.chargeType === 'shoot' && localPlayer.chargeRatio >= 0.84 && localPlayer.chargeRatio <= 0.99) {
+        label += ' • TIMED!';
+      }
       if (localPlayer.chargeType === 'shoot' && Math.abs(localPlayer.curveRatio) > 0.05) {
         label += localPlayer.curveRatio < 0 ? ' • ◄ CURL' : ' • CURL ►';
       }

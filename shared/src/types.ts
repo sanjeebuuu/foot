@@ -2,7 +2,7 @@ export type Team = 'blue' | 'red';
 export type Role = 'keeper' | 'outfield';
 export type MatchMode = '2v2' | '3v3' | '4v4';
 export type DiveDirection = 0 | 1 | 2 | 3; // 0=none, 1=left, 2=right, 3=up
-export type PowerupType = 'speed' | 'power_shot' | 'freeze_grief' | 'magnet_grief';
+export type PowerupType = 'speed' | 'power_shot' | 'freeze_grief' | 'magnet_grief' | 'shield';
 
 export interface PowerupOrb {
   id: string;

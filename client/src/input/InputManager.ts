@@ -167,6 +167,8 @@ export class InputManager {
         this.pendingDive = 1;
       } else if (e.code === 'Space' && (this.keys.has('KeyD') || this.keys.has('ArrowRight'))) {
         this.pendingDive = 3;
+      } else if (e.code === 'Space' && (this.keys.has('KeyW') || this.keys.has('ArrowUp'))) {
+        this.pendingDive = 2;
       }
       if (e.code === 'KeyC') this.onCamToggle?.();
     }

@@ -1,6 +1,8 @@
 import { WebSocket } from 'ws';
 import {
   BotController,
+  computeRosterSig,
+  encodeSnapshotPacket,
   FIXED_DT,
   LobbySlot,
   MatchMode,
@@ -77,6 +79,9 @@ export class GameRoom {
   private lastTickTime = 0;
   private accumulator = 0;
   private lastSnapshotTime = 0;
+  private lastRosterSig = 0;
+  private metaSyncCounter = 0;
+  private forceMetaSync = true;
   private onEmpty: (roomCode: string) => void;
 
   constructor(
@@ -145,6 +150,7 @@ export class GameRoom {
     }
 
     this.sendTo(ws, { type: 'joined_room', playerId, room: this.getRoomInfo() });
+    this.forceMetaSync = true;
     this.broadcastRoomUpdate();
     return true;
   }
@@ -334,6 +340,8 @@ export class GameRoom {
     if (this.tickInterval) return;
     this.lastTickTime = Date.now();
     this.lastSnapshotTime = 0;
+    this.forceMetaSync = true;
+    this.metaSyncCounter = 0;
 
     this.tickInterval = setInterval(() => {
       this.onTick();
@@ -430,10 +438,19 @@ export class GameRoom {
 
     this.phase = this.sim.phase;
 
-    if (now - this.lastSnapshotTime >= SNAPSHOT_INTERVAL_MS) {
+    if (this.clients.size > 0 && this.phase !== 'finished' && now - this.lastSnapshotTime >= SNAPSHOT_INTERVAL_MS) {
       this.lastSnapshotTime = now;
       const snapshot = this.sim.getSnapshot(now);
-      this.broadcast({ type: 'snapshot', snapshot });
+      const rosterSig = computeRosterSig(snapshot.players);
+      this.metaSyncCounter += 1;
+      const includeMeta =
+        this.forceMetaSync || rosterSig !== this.lastRosterSig || this.metaSyncCounter >= 60;
+      if (includeMeta) {
+        this.forceMetaSync = false;
+        this.lastRosterSig = rosterSig;
+        this.metaSyncCounter = 0;
+      }
+      this.broadcast(encodeSnapshotPacket(snapshot, rosterSig, includeMeta));
     }
   }
 

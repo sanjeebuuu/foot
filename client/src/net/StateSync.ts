@@ -2,8 +2,16 @@ import * as THREE from 'three';
 import {
   accelerate2D,
   angleDiff,
+  BALL_RADIUS,
   clampPlayerToBounds,
+  GK_DIVE_COOLDOWN,
+  GK_DIVE_DURATION,
+  GK_DIVE_SPEED,
+  GK_DIVE_UP_VY,
+  GK_GETUP_DURATION,
+  GRAVITY,
   INTERP_BUFFER_MS,
+  isInsideKeeperBox,
   MatchSnapshot,
   MAX_STAMINA,
   PlayerInput,
@@ -36,13 +44,22 @@ export interface PredictedLocalState {
   y: number;
   z: number;
   vx: number;
+  vy: number;
   vz: number;
   yaw: number;
   stamina: number;
   sprinting: boolean;
+  hasBall: boolean;
   role: Role;
   team: Team;
   activeBuff: PowerupType | null;
+  diveTimer: number;
+  diveCooldown: number;
+  diveDirX: number;
+  diveDirZ: number;
+  tackleTimer: number;
+  skillTimer: number;
+  recoveryTimer: number;
 }
 
 /**
@@ -57,6 +74,10 @@ export class StateSync {
   private errZ = 0;
   private localId = '';
   private clockOffsetMs: number | null = null;
+  private lastRecvMs: number | null = null;
+  private lastServerMs: number | null = null;
+  private jitterMs = 0;
+  private adaptiveBufferMs = INTERP_BUFFER_MS;
 
   // Pre-allocated scratch quaternions for zero-GC interpolation
   private qA = new THREE.Quaternion();
@@ -71,10 +92,26 @@ export class StateSync {
     this.errX = 0;
     this.errZ = 0;
     this.clockOffsetMs = null;
+    this.lastRecvMs = null;
+    this.lastServerMs = null;
+    this.jitterMs = 0;
+    this.adaptiveBufferMs = INTERP_BUFFER_MS;
   }
 
   public pushSnapshot(snapshot: MatchSnapshot): void {
     const now = performance.now();
+    // Measure packet arrival jitter & adapt interpolation buffer for poor/jittery connections
+    if (this.lastRecvMs !== null && this.lastServerMs !== null) {
+      const arrivalDelta = now - this.lastRecvMs;
+      const serverDelta = Math.max(1, snapshot.serverTime - this.lastServerMs);
+      const sampleJitter = Math.abs(arrivalDelta - serverDelta);
+      this.jitterMs += (Math.min(120, sampleJitter) - this.jitterMs) * 0.12;
+      const targetBuf = Math.max(42, Math.min(135, INTERP_BUFFER_MS + this.jitterMs * 1.8));
+      this.adaptiveBufferMs += (targetBuf - this.adaptiveBufferMs) * 0.1;
+    }
+    this.lastRecvMs = now;
+    this.lastServerMs = snapshot.serverTime;
+
     // Smooth server-client clock offset to remove packet arrival jitter from interpolation
     const sampleOffset = snapshot.serverTime - now;
     if (this.clockOffsetMs === null) {
@@ -89,11 +126,17 @@ export class StateSync {
     }
 
     this.buffer.push({ recvTime: now, snapshot });
-    if (this.buffer.length > 35) {
+    if (this.buffer.length > 40) {
       this.buffer.shift();
     }
 
-    const serverLocal = snapshot.players.find((p) => p.id === this.localId);
+    let serverLocal: PlayerSnapshot | undefined;
+    for (let i = 0; i < snapshot.players.length; i++) {
+      if (snapshot.players[i]!.id === this.localId) {
+        serverLocal = snapshot.players[i];
+        break;
+      }
+    }
     if (!serverLocal) return;
 
     const ackSeq = snapshot.lastProcessedSeq[this.localId] ?? 0;
@@ -102,51 +145,82 @@ export class StateSync {
     }
 
     const prevX = this.localState?.x ?? serverLocal.x;
+    const prevY = this.localState?.y ?? serverLocal.y;
     const prevZ = this.localState?.z ?? serverLocal.z;
 
     const canPredict =
       (snapshot.phase === 'playing' || snapshot.phase === 'golden_goal') &&
       serverLocal.tackleTimer <= 0 &&
       serverLocal.skillTimer <= 0 &&
-      serverLocal.diveTimer <= 0 &&
       serverLocal.recoveryTimer <= 0;
 
-    const reconciled: PredictedLocalState = {
-      x: serverLocal.x,
-      y: serverLocal.y,
-      z: serverLocal.z,
-      vx: serverLocal.vx,
-      vz: serverLocal.vz,
-      yaw: serverLocal.yaw,
-      stamina: serverLocal.stamina,
-      sprinting: false,
-      role: serverLocal.role,
-      team: serverLocal.team,
-      activeBuff: serverLocal.activeBuff,
-    };
-
-    if (canPredict) {
-      for (const item of this.pendingInputs) {
-        this.integrateLocal(reconciled, item.input, item.dt);
+    if (!this.localState) {
+      this.localState = {
+        x: serverLocal.x,
+        y: serverLocal.y,
+        z: serverLocal.z,
+        vx: serverLocal.vx,
+        vy: 0,
+        vz: serverLocal.vz,
+        yaw: serverLocal.yaw,
+        stamina: serverLocal.stamina,
+        sprinting: false,
+        hasBall: serverLocal.hasBall,
+        role: serverLocal.role,
+        team: serverLocal.team,
+        activeBuff: serverLocal.activeBuff,
+        diveTimer: serverLocal.diveTimer,
+        diveCooldown: serverLocal.diveCooldown,
+        diveDirX: 0,
+        diveDirZ: 0,
+        tackleTimer: serverLocal.tackleTimer,
+        skillTimer: serverLocal.skillTimer,
+        recoveryTimer: serverLocal.recoveryTimer,
+      };
+    } else {
+      this.localState.x = serverLocal.x;
+      this.localState.y = serverLocal.y;
+      this.localState.z = serverLocal.z;
+      this.localState.vx = serverLocal.vx;
+      this.localState.vz = serverLocal.vz;
+      this.localState.yaw = serverLocal.yaw;
+      this.localState.stamina = serverLocal.stamina;
+      this.localState.hasBall = serverLocal.hasBall;
+      this.localState.role = serverLocal.role;
+      this.localState.team = serverLocal.team;
+      this.localState.activeBuff = serverLocal.activeBuff;
+      this.localState.diveTimer = serverLocal.diveTimer;
+      this.localState.diveCooldown = serverLocal.diveCooldown;
+      this.localState.tackleTimer = serverLocal.tackleTimer;
+      this.localState.skillTimer = serverLocal.skillTimer;
+      this.localState.recoveryTimer = serverLocal.recoveryTimer;
+      if (serverLocal.diveTimer <= 0) {
+        this.localState.vy = 0;
+        this.localState.diveDirX = 0;
+        this.localState.diveDirZ = 0;
       }
     }
 
-    const dx = prevX - reconciled.x;
-    const dz = prevZ - reconciled.z;
-    const jumpDist = Math.hypot(dx, dz);
+    if (canPredict) {
+      for (let i = 0; i < this.pendingInputs.length; i++) {
+        const item = this.pendingInputs[i]!;
+        this.integrateLocal(this.localState, item.input, item.dt);
+      }
+    }
+
+    const dx = prevX - this.localState.x;
+    const dz = prevZ - this.localState.z;
+    const jumpDist = Math.hypot(dx, dz) + Math.abs(prevY - this.localState.y);
     if (jumpDist > 3.0) {
       this.errX = 0;
       this.errZ = 0;
-    } else if (jumpDist > 0.015) {
+    } else if (jumpDist > 0.025) {
       this.errX = dx;
       this.errZ = dz;
     } else {
-      // Tiny floating-point difference: don't introduce laggy smoothing offset
       this.errX = 0;
       this.errZ = 0;
     }
-
-    this.localState = reconciled;
   }
 
   public predictLocal(input: PlayerInput, dt: number): void {
@@ -166,11 +240,17 @@ export class StateSync {
     return this.buffer.length > 0 ? this.buffer[this.buffer.length - 1]!.snapshot : null;
   }
 
+  public getLocalPredictedState(): PredictedLocalState | null {
+    return this.localState;
+  }
+
   public getLocalRenderPos(out: { x: number; y: number; z: number; yaw: number }, frameDt: number): boolean {
     if (!this.localState) return false;
-    const decay = Math.exp(-22 * frameDt);
-    this.errX *= decay;
-    this.errZ *= decay;
+    if (frameDt > 0) {
+      const decay = Math.exp(-18 * frameDt);
+      this.errX *= decay;
+      this.errZ *= decay;
+    }
     out.x = this.localState.x + this.errX;
     out.y = this.localState.y;
     out.z = this.localState.z + this.errZ;
@@ -199,28 +279,29 @@ export class StateSync {
     }
 
     const estServerNow = performance.now() + (this.clockOffsetMs ?? 0);
-    const renderServerTime = estServerNow - INTERP_BUFFER_MS;
+    const renderServerTime = estServerNow - this.adaptiveBufferMs;
     const newest = this.buffer[len - 1]!.snapshot;
 
-    // If slightly ahead of newest snapshot, lightly extrapolate (capped at 40ms) to avoid stutter
+    // If ahead of newest snapshot due to packet delay/jitter, smoothly extrapolate (capped at 95ms)
     if (renderServerTime >= newest.serverTime) {
-      const extraSec = Math.min(0.04, (renderServerTime - newest.serverTime) / 1000);
+      const extraSec = Math.min(0.095, (renderServerTime - newest.serverTime) / 1000);
+      const damp = 1 - extraSec * 0.6;
       ballPosOut.set(
-        newest.ball.x + newest.ball.vx * extraSec,
-        Math.max(0.36, newest.ball.y + newest.ball.vy * extraSec),
-        newest.ball.z + newest.ball.vz * extraSec
+        newest.ball.x + newest.ball.vx * extraSec * damp,
+        Math.max(BALL_RADIUS, newest.ball.y + newest.ball.vy * extraSec + 0.5 * GRAVITY * extraSec * extraSec),
+        newest.ball.z + newest.ball.vz * extraSec * damp
       );
       ballQuatOut.set(newest.ball.qx, newest.ball.qy, newest.ball.qz, newest.ball.qw);
       for (let i = 0; i < newest.players.length; i++) {
         const p = newest.players[i]!;
-        onPlayer(p, p.x + p.vx * extraSec, p.y, p.z + p.vz * extraSec, p.yaw);
+        onPlayer(p, p.x + p.vx * extraSec * damp, p.y, p.z + p.vz * extraSec * damp, p.yaw);
       }
       return newest;
     }
 
     let idxA = 0;
     let idxB = 1;
-    for (let i = 0; i < len - 1; i++) {
+    for (let i = len - 2; i >= 0; i--) {
       if (
         this.buffer[i]!.snapshot.serverTime <= renderServerTime &&
         this.buffer[i + 1]!.snapshot.serverTime >= renderServerTime
@@ -274,6 +355,73 @@ export class StateSync {
   }
 
   private integrateLocal(st: PredictedLocalState, inp: PlayerInput, dt: number): void {
+    if (st.diveCooldown > 0) st.diveCooldown = Math.max(0, st.diveCooldown - dt);
+
+    if (st.recoveryTimer > 0) {
+      st.recoveryTimer = Math.max(0, st.recoveryTimer - dt);
+      const decel = accelerate2D(st.vx, st.vz, 0, 0, dt, false);
+      st.vx = decel.vx;
+      st.vz = decel.vz;
+      st.x += st.vx * dt;
+      st.z += st.vz * dt;
+      const clamped = clampPlayerToBounds(st.x, st.z, st.vx, st.vz, st.role, st.team);
+      st.x = clamped.x;
+      st.z = clamped.z;
+      st.vx = clamped.vx;
+      st.vz = clamped.vz;
+      return;
+    }
+
+    if (st.diveTimer > 0) {
+      st.diveTimer = Math.max(0, st.diveTimer - dt);
+      if (st.diveDirX !== 0 || st.diveDirZ !== 0) {
+        st.vx = st.diveDirX * GK_DIVE_SPEED;
+        st.vz = st.diveDirZ * GK_DIVE_SPEED;
+      }
+      st.x += st.vx * dt;
+      st.z += st.vz * dt;
+      st.vy += GRAVITY * dt;
+      st.y = Math.max(0, st.y + st.vy * dt);
+      if (st.y === 0) st.vy = 0;
+      const clamped = clampPlayerToBounds(st.x, st.z, st.vx, st.vz, st.role, st.team);
+      st.x = clamped.x;
+      st.z = clamped.z;
+      st.vx = clamped.vx;
+      st.vz = clamped.vz;
+      if (st.diveTimer === 0) {
+        st.vx = 0;
+        st.vz = 0;
+        st.recoveryTimer = GK_GETUP_DURATION;
+      }
+      return;
+    }
+
+    if (
+      st.role === 'keeper' &&
+      !st.hasBall &&
+      inp.dive !== 0 &&
+      st.diveCooldown <= 0 &&
+      isInsideKeeperBox(st.x, st.z, st.team)
+    ) {
+      st.diveTimer = GK_DIVE_DURATION;
+      st.diveCooldown = GK_DIVE_COOLDOWN;
+      const yaw = st.yaw;
+      if (inp.dive === 1) {
+        st.diveDirX = Math.sin(yaw);
+        st.diveDirZ = -Math.cos(yaw);
+        st.vy = GK_DIVE_UP_VY * 0.55;
+      } else if (inp.dive === 3) {
+        st.diveDirX = -Math.sin(yaw);
+        st.diveDirZ = Math.cos(yaw);
+        st.vy = GK_DIVE_UP_VY * 0.55;
+      } else {
+        st.diveDirX = Math.cos(yaw) * 0.85;
+        st.diveDirZ = Math.sin(yaw) * 0.85;
+        st.vy = GK_DIVE_UP_VY * 0.85;
+      }
+      return;
+    }
+
     let moveX = inp.moveX;
     let moveZ = inp.moveZ;
     const mag = Math.hypot(moveX, moveZ);
@@ -316,6 +464,11 @@ export class StateSync {
       const desiredYaw = Math.atan2(st.vz, st.vx);
       const turnRate = st.sprinting ? TURN_RATE_SPRINT : TURN_RATE_WALK;
       const diff = angleDiff(st.yaw, desiredYaw);
+      const maxTurn = turnRate * dt;
+      st.yaw += Math.abs(diff) <= maxTurn ? diff : Math.sign(diff) * maxTurn;
+    } else if (st.hasBall || st.role === 'keeper') {
+      const turnRate = st.sprinting ? TURN_RATE_SPRINT : TURN_RATE_WALK;
+      const diff = angleDiff(st.yaw, inp.aimYaw);
       const maxTurn = turnRate * dt;
       st.yaw += Math.abs(diff) <= maxTurn ? diff : Math.sign(diff) * maxTurn;
     }

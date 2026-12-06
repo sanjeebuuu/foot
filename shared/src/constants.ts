@@ -1,8 +1,8 @@
 export const SIM_HZ = 60;
 export const FIXED_DT = 1 / SIM_HZ;
-export const SNAPSHOT_HZ = 30;
+export const SNAPSHOT_HZ = 40;
 export const SNAPSHOT_INTERVAL_MS = 1000 / SNAPSHOT_HZ;
-export const INTERP_BUFFER_MS = 60;
+export const INTERP_BUFFER_MS = 50;
 
 // Pitch dimensions (meters)
 // X is pitch length: Blue defends -X, Red defends +X

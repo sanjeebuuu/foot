@@ -106,12 +106,14 @@ async function main(): Promise<void> {
     power_shot: 0xf97316,
     freeze_grief: 0x38bdf8,
     magnet_grief: 0xa855f7,
+    shield: 0x10b981,
   };
   const powerupLabels: Record<string, { text: string; color: string }> = {
     speed: { text: '⚡ SPEED', color: '#22d3ee' },
     power_shot: { text: '🔥 POWER SHOT', color: '#fb923c' },
     freeze_grief: { text: '❄️ FREEZE', color: '#7dd3fc' },
     magnet_grief: { text: '🧲 SNATCH', color: '#c084fc' },
+    shield: { text: '🛡️ SHIELD', color: '#34d399' },
   };
 
   const makePowerupLabelSprite = (type: string): THREE.Sprite => {
@@ -141,7 +143,14 @@ async function main(): Promise<void> {
 
   const syncPowerups = (orbs: MatchSnapshot['powerups'], timeSec: number): void => {
     for (const [id, grp] of powerupMeshes.entries()) {
-      if (!orbs.some((o) => o.id === id)) {
+      let found = false;
+      for (let j = 0; j < orbs.length; j++) {
+        if (orbs[j]!.id === id) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
         scene.remove(grp);
         powerupMeshes.delete(id);
       }
@@ -225,7 +234,14 @@ async function main(): Promise<void> {
   let camShake = 0;
   let footstepTimer = 0;
 
-  // Instant Goal Replay ring buffer: stores exact last 3.0s at full frame rate, played at 1.0x speed
+  // Pre-allocated Instant Goal Replay ring buffer (zero per-frame allocations)
+  interface ReplayPlayerSlot {
+    snapshot: PlayerSnapshot | null;
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+  }
   interface ReplayFrame {
     t: number;
     bx: number;
@@ -235,14 +251,37 @@ async function main(): Promise<void> {
     bqy: number;
     bqz: number;
     bqw: number;
-    players: { snapshot: PlayerSnapshot; x: number; y: number; z: number; yaw: number }[];
+    playerCount: number;
+    players: ReplayPlayerSlot[];
   }
   const REPLAY_WINDOW_MS = 3500;
-  const replayBuffer: ReplayFrame[] = [];
+  const REPLAY_CAP = 240;
+  const MAX_REPLAY_PLAYERS = 8;
+  const replayRing: ReplayFrame[] = Array.from({ length: REPLAY_CAP }, () => ({
+    t: 0,
+    bx: 0,
+    by: 0.36,
+    bz: 0,
+    bqx: 0,
+    bqy: 0,
+    bqz: 0,
+    bqw: 1,
+    playerCount: 0,
+    players: Array.from({ length: MAX_REPLAY_PLAYERS }, () => ({
+      snapshot: null,
+      x: 0,
+      y: 0,
+      z: 0,
+      yaw: 0,
+    })),
+  }));
+  let replayHead = 0;
+  let replayCount = 0;
+  let lastReplayRecordMs = 0;
   let replayActive = false;
   let replayStartTime = 0;
   let replayGoalTime: number | null = null;
-  let replaySnapshot: ReplayFrame[] = [];
+  const replayIndices: number[] = [];
   const replayQ1 = new THREE.Quaternion();
   const replayQ2 = new THREE.Quaternion();
   const replayQOut = new THREE.Quaternion();
@@ -270,82 +309,106 @@ async function main(): Promise<void> {
       if (snap.phase === 'kickoff') {
         replayActive = false;
         replayGoalTime = null;
-        replayBuffer.length = 0;
+        replayCount = 0;
+        replayHead = 0;
       }
       return;
     }
 
-    replayBuffer.push({
-      t: nowMs,
-      bx,
-      by,
-      bz,
-      bqx,
-      bqy,
-      bqz,
-      bqw,
-      players: snap.players.map((p) => ({
-        snapshot: p,
-        x: visuals.get(p.id)?.vis.group.position.x ?? p.x,
-        y: visuals.get(p.id)?.vis.group.position.y ?? p.y,
-        z: visuals.get(p.id)?.vis.group.position.z ?? p.z,
-        yaw: p.yaw,
-      })),
-    });
+    if (nowMs - lastReplayRecordMs < 16) return;
+    lastReplayRecordMs = nowMs;
 
-    const cutoff = nowMs - REPLAY_WINDOW_MS;
-    while (replayBuffer.length > 0 && replayBuffer[0]!.t < cutoff) {
-      replayBuffer.shift();
+    const slot = replayRing[replayHead]!;
+    slot.t = nowMs;
+    slot.bx = bx;
+    slot.by = by;
+    slot.bz = bz;
+    slot.bqx = bqx;
+    slot.bqy = bqy;
+    slot.bqz = bqz;
+    slot.bqw = bqw;
+
+    const pLen = Math.min(MAX_REPLAY_PLAYERS, snap.players.length);
+    slot.playerCount = pLen;
+    for (let i = 0; i < pLen; i++) {
+      const p = snap.players[i]!;
+      const rp = slot.players[i]!;
+      const visEntry = visuals.get(p.id);
+      rp.snapshot = p;
+      rp.x = visEntry ? visEntry.vis.group.position.x : p.x;
+      rp.y = visEntry ? visEntry.vis.group.position.y : p.y;
+      rp.z = visEntry ? visEntry.vis.group.position.z : p.z;
+      rp.yaw = visEntry ? -visEntry.vis.group.rotation.y : p.yaw;
     }
+
+    replayHead = (replayHead + 1) % REPLAY_CAP;
+    if (replayCount < REPLAY_CAP) replayCount += 1;
   };
 
   const renderGoalReplay = (nowMs: number, frameDt: number): void => {
     if (!replayActive) {
       replayActive = true;
       replayStartTime = nowMs;
+      replayIndices.length = 0;
       const gTime = replayGoalTime ?? nowMs;
-      // Remove initial 0.5s (start at gTime - 2500ms) and keep ~0.6s after ball crossed the goal line
       const startCut = gTime - 2450;
       const endCut = gTime + 650;
-      replaySnapshot = replayBuffer.filter((f) => f.t >= startCut && f.t <= endCut);
-      if (replaySnapshot.length === 0 && replayBuffer.length > 0) {
-        replaySnapshot = replayBuffer.slice();
+      const startIdx = (replayHead - replayCount + REPLAY_CAP) % REPLAY_CAP;
+      for (let i = 0; i < replayCount; i++) {
+        const idx = (startIdx + i) % REPLAY_CAP;
+        const f = replayRing[idx]!;
+        if (f.t >= startCut && f.t <= endCut && f.t >= gTime - REPLAY_WINDOW_MS) {
+          replayIndices.push(idx);
+        }
+      }
+      if (replayIndices.length === 0 && replayCount > 0) {
+        for (let i = 0; i < replayCount; i++) {
+          replayIndices.push((startIdx + i) % REPLAY_CAP);
+        }
       }
     }
-    if (replaySnapshot.length === 0) return;
+    const rLen = replayIndices.length;
+    if (rLen === 0) return;
 
     // Smooth 1.0x real-time playback over the exact 3s before the goal
-    const firstT = replaySnapshot[0]!.t;
-    const lastT = replaySnapshot[replaySnapshot.length - 1]!.t;
+    const firstT = replayRing[replayIndices[0]!]!.t;
+    const lastT = replayRing[replayIndices[rLen - 1]!]!.t;
     const targetT = Math.min(lastT, firstT + (nowMs - replayStartTime));
 
-    let idxA = 0;
-    let idxB = replaySnapshot.length - 1;
-    for (let i = 0; i < replaySnapshot.length - 1; i++) {
-      if (replaySnapshot[i]!.t <= targetT && replaySnapshot[i + 1]!.t >= targetT) {
-        idxA = i;
-        idxB = i + 1;
+    let idxA = replayIndices[0]!;
+    let idxB = replayIndices[rLen - 1]!;
+    for (let i = 0; i < rLen - 1; i++) {
+      const a = replayIndices[i]!;
+      const b = replayIndices[i + 1]!;
+      if (replayRing[a]!.t <= targetT && replayRing[b]!.t >= targetT) {
+        idxA = a;
+        idxB = b;
         break;
       }
     }
     if (targetT >= lastT) {
-      idxA = replaySnapshot.length - 1;
+      idxA = replayIndices[rLen - 1]!;
       idxB = idxA;
     }
 
-    const fA = replaySnapshot[idxA]!;
-    const fB = replaySnapshot[idxB]!;
+    const fA = replayRing[idxA]!;
+    const fB = replayRing[idxB]!;
     const span = fB.t - fA.t;
     const alpha = span > 0.001 ? Math.max(0, Math.min(1, (targetT - fA.t) / span)) : 0;
     const timeSec = nowMs * 0.001;
 
-    for (let i = 0; i < fA.players.length; i++) {
+    for (let i = 0; i < fA.playerCount; i++) {
       const pA = fA.players[i]!;
-      const pB = fB.players[i] ?? pA;
+      const pB = i < fB.playerCount ? fB.players[i]! : pA;
+      if (!pA.snapshot) continue;
       const ix = pA.x + (pB.x - pA.x) * alpha;
       const iy = pA.y + (pB.y - pA.y) * alpha;
       const iz = pA.z + (pB.z - pA.z) * alpha;
-      updatePlayerVisual(pA.snapshot, ix, iy, iz, pA.yaw, timeSec);
+      let dYaw = pB.yaw - pA.yaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const iyaw = pA.yaw + dYaw * alpha;
+      updatePlayerVisual(pA.snapshot, ix, iy, iz, iyaw, timeSec, frameDt);
     }
 
     const bx = fA.bx + (fB.bx - fA.bx) * alpha;
@@ -359,11 +422,14 @@ async function main(): Promise<void> {
     ballMesh.quaternion.copy(replayQOut);
     updateBallTrail(bx, by, bz, frameDt);
 
-    // Broadcast replay camera angle
+    // Broadcast replay camera angle with frame-rate-independent smoothing
+    const dtClamped = Math.min(frameDt, 0.05);
+    const camAlpha = 1 - Math.exp(-8.5 * dtClamped);
+    const lookAlpha = 1 - Math.exp(-10 * dtClamped);
     targetCamPos.set(bx * 0.45, 16.5, 23);
     targetCamLook.set(bx * 0.65, 0.8, bz * 0.45);
-    camPos.lerp(targetCamPos, 0.14);
-    camLook.lerp(targetCamLook, 0.16);
+    camPos.lerp(targetCamPos, camAlpha);
+    camLook.lerp(targetCamLook, lookAlpha);
     camera.position.copy(camPos);
     camera.lookAt(camLook);
   };
@@ -419,7 +485,8 @@ async function main(): Promise<void> {
     y: number,
     z: number,
     yaw: number,
-    timeSec: number
+    timeSec: number,
+    dt = 0.016
   ): void => {
     let entry = visuals.get(p.id);
     if (!entry) {
@@ -435,7 +502,7 @@ async function main(): Promise<void> {
     const vis = entry.vis;
     vis.group.position.set(x, y, z);
     vis.group.rotation.y = -yaw;
-    animatePlayerVisual(vis, p, timeSec, p.id === localId, input.getAimYaw());
+    animatePlayerVisual(vis, p, timeSec, p.id === localId, input.getAimYaw(), dt);
   };
 
   let menu!: MenuOverlay;
@@ -642,6 +709,7 @@ async function main(): Promise<void> {
   const ballPosScratch = new THREE.Vector3();
   const ballQuatScratch = new THREE.Quaternion();
   const localRenderScratch = { x: 0, y: 0, z: 0, yaw: 0 };
+  let localPredSnapScratch: PlayerSnapshot | null = null;
 
   function animate(now: number): void {
     requestAnimationFrame(animate);
@@ -687,15 +755,21 @@ async function main(): Promise<void> {
 
       const snap = offlineSim.getSnapshot(now);
       const timeSec = now * 0.001;
-      const localPlayer = snap.players.find((p) => p.id === localId);
+      let localPlayer: PlayerSnapshot | undefined;
+      for (let i = 0; i < snap.players.length; i++) {
+        if (snap.players[i]!.id === localId) {
+          localPlayer = snap.players[i];
+          break;
+        }
+      }
       hud.update(snap, localPlayer, input.isPointerLocked());
 
-      if (snap.phase === 'goal' && snap.phaseTimer <= 3.0 && replayBuffer.length > 5) {
+      if (snap.phase === 'goal' && snap.phaseTimer <= 3.0 && replayCount > 5) {
         renderGoalReplay(now, frameDt);
       } else {
         for (let i = 0; i < snap.players.length; i++) {
           const p = snap.players[i]!;
-          updatePlayerVisual(p, p.x, p.y, p.z, p.yaw, timeSec);
+          updatePlayerVisual(p, p.x, p.y, p.z, p.yaw, timeSec, frameDt);
         }
         syncPowerups(snap.powerups, timeSec);
         ballMesh.position.set(snap.ball.x, snap.ball.y, snap.ball.z);
@@ -721,7 +795,7 @@ async function main(): Promise<void> {
           camera.position.copy(camPos);
           camera.lookAt(camLook);
         } else {
-          updateCamera(localPlayer, snap.ball.x, snap.ball.z);
+          updateCamera(localPlayer, snap.ball.x, snap.ball.z, frameDt);
         }
       }
     } else if (appMode === 'online') {
@@ -735,33 +809,54 @@ async function main(): Promise<void> {
       }
 
       const timeSec = now * 0.001;
+      const predLocal = stateSync.getLocalPredictedState();
       const snap = stateSync.sampleInterpolated(
         ballPosScratch,
         ballQuatScratch,
         (p, ix, iy, iz, iyaw) => {
           if (p.id === localId) {
             if (stateSync.getLocalRenderPos(localRenderScratch, frameDt)) {
+              if (!localPredSnapScratch) {
+                localPredSnapScratch = { ...p };
+              } else {
+                Object.assign(localPredSnapScratch, p);
+              }
+              if (predLocal) {
+                localPredSnapScratch.vx = predLocal.vx;
+                localPredSnapScratch.vz = predLocal.vz;
+                localPredSnapScratch.stamina = predLocal.stamina;
+                localPredSnapScratch.diveTimer = predLocal.diveTimer > 0 ? predLocal.diveTimer : p.diveTimer;
+                localPredSnapScratch.recoveryTimer = predLocal.recoveryTimer > 0 ? predLocal.recoveryTimer : p.recoveryTimer;
+              }
               updatePlayerVisual(
-                p,
+                localPredSnapScratch,
                 localRenderScratch.x,
                 localRenderScratch.y,
                 localRenderScratch.z,
                 localRenderScratch.yaw,
-                timeSec
+                timeSec,
+                frameDt
               );
               return;
             }
           }
-          updatePlayerVisual(p, ix, iy, iz, iyaw, timeSec);
+          updatePlayerVisual(p, ix, iy, iz, iyaw, timeSec, frameDt);
         }
       );
 
       if (snap) {
         syncPowerups(snap.powerups, timeSec);
-        const localPlayer = snap.players.find((p) => p.id === localId);
+        let serverLocal: PlayerSnapshot | undefined;
+        for (let i = 0; i < snap.players.length; i++) {
+          if (snap.players[i]!.id === localId) {
+            serverLocal = snap.players[i];
+            break;
+          }
+        }
+        const localPlayer = serverLocal && localPredSnapScratch ? localPredSnapScratch : serverLocal;
         hud.update(snap, localPlayer, input.isPointerLocked());
 
-        if (snap.phase === 'goal' && snap.phaseTimer <= 3.0 && replayBuffer.length > 5) {
+        if (snap.phase === 'goal' && snap.phaseTimer <= 3.0 && replayCount > 5) {
           renderGoalReplay(now, frameDt);
         } else {
           const hasLocalPos = stateSync.getLocalRenderPos(localRenderScratch, 0);
@@ -799,7 +894,7 @@ async function main(): Promise<void> {
           } else {
             const camPlayerX = hasLocalPos ? localRenderScratch.x : localPlayer?.x ?? 0;
             const camPlayerZ = hasLocalPos ? localRenderScratch.z : localPlayer?.z ?? 0;
-            updateCameraCoord(camPlayerX, camPlayerZ, ballPosScratch.x, ballPosScratch.z);
+            updateCameraCoord(camPlayerX, camPlayerZ, ballPosScratch.x, ballPosScratch.z, frameDt);
           }
         }
       }
@@ -877,8 +972,8 @@ async function main(): Promise<void> {
     }
   }
 
-  function updateCamera(localPlayer: PlayerSnapshot | undefined, bx: number, bz: number): void {
-    updateCameraCoord(localPlayer?.x ?? 0, localPlayer?.z ?? 0, bx, bz, 0.016);
+  function updateCamera(localPlayer: PlayerSnapshot | undefined, bx: number, bz: number, dt = 0.016): void {
+    updateCameraCoord(localPlayer?.x ?? 0, localPlayer?.z ?? 0, bx, bz, dt);
   }
 
   function updateCameraCoord(px: number, pz: number, bx: number, bz: number, dt = 0.016): void {

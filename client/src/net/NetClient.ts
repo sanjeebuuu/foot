@@ -1,5 +1,7 @@
 import {
   ClientMessage,
+  decodeSnapshotPacket,
+  encodeInputPacket,
   MatchMode,
   MatchSnapshot,
   PlayerInput,
@@ -9,6 +11,7 @@ import {
   RoomStateInfo,
   ServerMessage,
   Team,
+  WirePlayerMeta,
 } from '@football/shared';
 
 export interface NetCallbacks {
@@ -38,6 +41,9 @@ export class NetClient {
   private ws: WebSocket | null = null;
   private pingTimer: number | null = null;
   private pendingQueue: ClientMessage[] = [];
+  private metaCache: { sig: number; players: WirePlayerMeta[] } = { sig: 0, players: [] };
+  private idleSkips = 0;
+  private lastSentSig = '';
   public playerId: string | null = null;
   public roomCode: string | null = null;
   public isConnected = false;
@@ -79,6 +85,16 @@ export class NetClient {
         return;
       }
 
+      if (Array.isArray(msg)) {
+        if (msg[0] === 's') {
+          const decoded = decodeSnapshotPacket(msg, this.metaCache);
+          if (decoded) {
+            this.callbacks.onSnapshot(decoded);
+          }
+        }
+        return;
+      }
+
       switch (msg.type) {
         case 'pong':
           this.callbacks.onPing(Math.max(0, performance.now() - msg.clientTime));
@@ -89,6 +105,7 @@ export class NetClient {
         case 'joined_room':
           this.playerId = msg.playerId;
           this.roomCode = msg.room.roomCode;
+          this.metaCache.sig = 0;
           this.callbacks.onJoinedRoom(msg.playerId, msg.room);
           break;
         case 'room_update':
@@ -97,6 +114,8 @@ export class NetClient {
         case 'match_started':
           this.playerId = msg.playerId;
           this.roomCode = msg.room.roomCode;
+          this.metaCache.sig = 0;
+          this.lastSentSig = '';
           this.saveReconnectInfo(msg.room.roomCode, msg.playerId);
           this.callbacks.onMatchStarted(msg.playerId, msg.room);
           break;
@@ -180,7 +199,22 @@ export class NetClient {
   }
 
   public sendInput(input: PlayerInput): void {
-    this.send({ type: 'input', input });
+    const wire = encodeInputPacket(input);
+    const isIdle =
+      wire[2] === 0 && wire[3] === 0 && wire[5] === 0 && wire[6] === 0 && wire[7] === 0;
+    if (isIdle) {
+      const sig = `${wire[4]}`;
+      if (sig === this.lastSentSig && this.idleSkips < 3) {
+        this.idleSkips += 1;
+        return;
+      }
+      this.lastSentSig = sig;
+      this.idleSkips = 0;
+    } else {
+      this.lastSentSig = '';
+      this.idleSkips = 0;
+    }
+    this.send(wire);
   }
 
   public getSavedReconnectInfo(): SavedReconnectInfo | null {
@@ -225,11 +259,11 @@ export class NetClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     } else if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
-      if (msg.type !== 'input' && msg.type !== 'ping') {
+      if (!Array.isArray(msg) && msg.type !== 'input' && msg.type !== 'ping') {
         this.pendingQueue.push(msg);
       }
     } else {
-      if (msg.type !== 'input' && msg.type !== 'ping') {
+      if (!Array.isArray(msg) && msg.type !== 'input' && msg.type !== 'ping') {
         this.callbacks.onError('Not connected to server. Make sure the server is running (npm start or npm run dev).');
         this.connect();
       }

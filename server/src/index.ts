@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { ClientMessage, ServerMessage } from '@football/shared';
+import { ClientMessage, decodeInputPacket, ServerMessage } from '@football/shared';
 import { ClientSession, RoomManager } from './rooms/RoomManager.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -48,7 +48,7 @@ async function main(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
 
   wss.on('connection', (ws: WebSocket) => {
     // Disable Nagle's algorithm so 60Hz/30Hz game packets send immediately
@@ -66,6 +66,14 @@ async function main(): Promise<void> {
       try {
         msg = JSON.parse(raw.toString()) as ClientMessage;
       } catch {
+        return;
+      }
+
+      if (Array.isArray(msg)) {
+        if (msg[0] === 'i') {
+          const room = roomManager.getRoom(session.roomCode);
+          room?.handleInput(session.playerId, decodeInputPacket(msg));
+        }
         return;
       }
 

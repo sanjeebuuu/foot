@@ -200,6 +200,8 @@ export function getSpawnTransform(
   return { x: xSign * slot.x, z: slot.z, yaw };
 }
 
+const r3 = (n: number): number => Math.round(n * 1000) / 1000;
+
 export class MatchSimulation {
   public world: RAPIER_NS.World;
   public ballBody: RAPIER_NS.RigidBody;
@@ -229,6 +231,7 @@ export class MatchSimulation {
   private nextPowerupId = 1;
 
   private events: SimEvent[] = [];
+  private playerListScratch: SimPlayer[] = [];
 
   constructor(RAPIER: RapierModule, initialPlayers: PlayerSpawnConfig[], firstToGoals = 0) {
     const physics = createPitchWorld(RAPIER);
@@ -595,7 +598,7 @@ export class MatchSimulation {
       }
     }
 
-    // Trigger keeper dive (only inside own box)
+    // Trigger keeper dive (only inside own box), relative to where keeper is facing (p.yaw)
     if (
       p.role === 'keeper' &&
       !p.hasBall &&
@@ -603,7 +606,7 @@ export class MatchSimulation {
       p.diveCooldown <= 0 &&
       isInsideKeeperBox(p.x, p.z, p.team)
     ) {
-      this.startKeeperDive(p, inp.dive, inp.aimYaw);
+      this.startKeeperDive(p, inp.dive, p.yaw);
       return;
     }
 
@@ -670,6 +673,11 @@ export class MatchSimulation {
     p.vz = vel.vz;
     p.x += p.vx * dt;
     p.z += p.vz * dt;
+    if (p.y > 0 || p.vy !== 0) {
+      p.vy -= 19.6 * dt;
+      p.y = Math.max(0, p.y + p.vy * dt);
+      if (p.y === 0) p.vy = 0;
+    }
 
     const clamped = clampPlayerToBounds(p.x, p.z, p.vx, p.vz, p.role, p.team);
     p.x = clamped.x;
@@ -680,11 +688,11 @@ export class MatchSimulation {
     // Turning & sharp turn dribble-loss check
     const bp = this.ballBody.translation();
     const desiredYaw =
-      p.role === 'keeper' && !p.hasBall && isInsideKeeperBox(p.x, p.z, p.team)
+      p.isBot && p.role === 'keeper' && !p.hasBall && isInsideKeeperBox(p.x, p.z, p.team)
         ? Math.atan2(bp.z - p.z, bp.x - p.x)
         : hasInput
           ? Math.atan2(p.vz, p.vx)
-          : p.hasBall
+          : p.hasBall || (p.role === 'keeper' && !p.isBot)
             ? inp.aimYaw
             : p.yaw;
     const turnRate = p.sprinting ? TURN_RATE_SPRINT : TURN_RATE_WALK;
@@ -730,11 +738,29 @@ export class MatchSimulation {
           if (inp.shootHold && !p.prevShootHold) {
             this.executeVolley(p, inp.aimYaw, inp.lofted);
           } else if (inp.passHold && !p.prevPassHold) {
-            this.executePass(p, 0.5, inp.aimYaw, inp.lofted);
+            this.executePass(p, 0.5, inp.aimYaw, inp.lofted, inp.sprint);
           }
         }
       }
 
+      p.prevPassHold = inp.passHold;
+      p.prevShootHold = inp.shootHold;
+      return;
+    }
+
+    // Fake-Shot Cut: pressing Pass (E) while charging a shot feints sharply and keeps the ball!
+    if (p.chargeType === 'shoot' && inp.passHold && !p.prevPassHold && p.skillCooldown <= 0) {
+      const moveMag = Math.hypot(inp.moveX, inp.moveZ);
+      const cutYaw = moveMag > 0.1 ? Math.atan2(inp.moveZ, inp.moveX) : p.yaw + Math.PI * 0.42;
+      p.chargeType = 'none';
+      p.chargeTime = 0;
+      p.chargeCurve = 0;
+      p.yaw = cutYaw;
+      p.skillDirX = Math.cos(cutYaw);
+      p.skillDirZ = Math.sin(cutYaw);
+      p.skillTimer = SKILL_DASH_DURATION * 0.85;
+      p.skillCooldown = SKILL_COOLDOWN * 0.7;
+      this.events.push({ type: 'skill', playerId: p.id, team: p.team, x: p.x, z: p.z });
       p.prevPassHold = inp.passHold;
       p.prevShootHold = inp.shootHold;
       return;
@@ -766,9 +792,9 @@ export class MatchSimulation {
       p.chargeTime = Math.min(PASS_CHARGE_TIME, p.chargeTime + dt);
       p.chargeLofted = inp.lofted;
     } else if (p.chargeType === 'pass') {
-      // Released pass!
+      // Released pass! (Shift + E triggers threaded Through-Ball)
       const ratio = Math.min(1, p.chargeTime / PASS_CHARGE_TIME);
-      this.executePass(p, ratio, inp.aimYaw, p.chargeLofted || inp.lofted);
+      this.executePass(p, ratio, inp.aimYaw, p.chargeLofted || inp.lofted, inp.sprint);
       p.chargeType = 'none';
       p.chargeTime = 0;
     }
@@ -784,7 +810,7 @@ export class MatchSimulation {
     return dist <= DRIBBLE_PICKUP_DIST * 1.25 && bp.y <= DRIBBLE_PICKUP_MAX_BALL_HEIGHT + 0.4;
   }
 
-  private executePass(p: SimPlayer, chargeRatio: number, aimYaw: number, lofted = false): void {
+  private executePass(p: SimPlayer, chargeRatio: number, aimYaw: number, lofted = false, throughBall = false): void {
     let dirX = Math.cos(aimYaw);
     let dirZ = Math.sin(aimYaw);
 
@@ -804,9 +830,11 @@ export class MatchSimulation {
         const score = angle * 10 + dist * 0.2;
         if (score < bestScore) {
           bestScore = score;
-          // Lead slightly based on teammate velocity
-          const leadTime = Math.min(0.45, dist / PASS_MAX_POWER);
-          const lx = mate.x + mate.vx * leadTime - p.x;
+          // Lead based on teammate velocity (throughBall pushes deeper into space)
+          const leadScale = throughBall ? 1.55 : 1.0;
+          const leadTime = Math.min(throughBall ? 0.95 : 0.45, (dist / PASS_MAX_POWER) * leadScale);
+          const atkDir = p.team === 'blue' ? 1 : -1;
+          const lx = mate.x + mate.vx * leadTime + (throughBall ? atkDir * 2.4 : 0) - p.x;
           const lz = mate.z + mate.vz * leadTime - p.z;
           const lDist = Math.hypot(lx, lz);
           if (lDist > 0.1) {
@@ -825,7 +853,7 @@ export class MatchSimulation {
     dirZ /= norm;
 
     const basePower = PASS_MIN_POWER + (PASS_MAX_POWER - PASS_MIN_POWER) * chargeRatio;
-    const power = lofted ? basePower * 1.12 : basePower;
+    const power = basePower * (lofted ? 1.12 : throughBall ? 1.18 : 1.0);
     const vy = lofted ? 5.2 + 3.2 * chargeRatio : 0.7;
     this.launchBall(p, dirX * power, vy, dirZ * power, Math.atan2(dirZ, dirX));
     this.events.push({ type: 'pass', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
@@ -840,15 +868,21 @@ export class MatchSimulation {
   ): void {
     const dirX = Math.cos(aimYaw);
     const dirZ = Math.sin(aimYaw);
-    const curved = Math.pow(Math.max(0, Math.min(1, chargeRatio)), 1.15);
+    const clampedCharge = Math.max(0, Math.min(1, chargeRatio));
+    const curved = Math.pow(clampedCharge, 1.15);
     let power = SHOOT_MIN_POWER + (SHOOT_MAX_POWER - SHOOT_MIN_POWER) * curved;
+    // Timed Green Finisher sweet-spot (84%-99% charge)
+    const timedBonus = clampedCharge >= 0.84 && clampedCharge <= 0.99;
+    if (timedBonus) {
+      power *= 1.12;
+    }
     if (p.activeBuff === 'power_shot') {
       power *= 1.45;
       p.activeBuff = null;
       p.buffTimer = 0;
     }
     const vy = (lofted ? SHOOT_LOFTED_LIFT : SHOOT_DEFAULT_LIFT) * (0.5 + 0.5 * curved);
-    const clampedCurve = Math.max(-1, Math.min(1, curve));
+    const clampedCurve = Math.max(-1, Math.min(1, curve)) * (timedBonus ? 1.2 : 1.0);
 
     this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw, clampedCurve);
     this.events.push({ type: 'kick', playerId: p.id, team: p.team, power, x: p.x, z: p.z });
@@ -857,13 +891,18 @@ export class MatchSimulation {
   private executeVolley(p: SimPlayer, aimYaw: number, lofted: boolean): void {
     const dirX = Math.cos(aimYaw);
     const dirZ = Math.sin(aimYaw);
-    let power = VOLLEY_POWER;
+    const bp = this.ballBody.translation();
+    const isAerialLeap = bp.y >= 1.15;
+    let power = VOLLEY_POWER * (isAerialLeap ? 1.18 : 1.0);
+    if (isAerialLeap) {
+      p.y = Math.max(p.y, 0.08);
+      p.vy = 5.4;
+    }
     if (p.activeBuff === 'power_shot') {
       power *= 1.35;
       p.activeBuff = null;
       p.buffTimer = 0;
     }
-    const bp = this.ballBody.translation();
     // Header / downward driven strike if ball is high, otherwise rising volley
     const vy = lofted ? SHOOT_LOFTED_LIFT * 0.85 : bp.y > 1.25 ? -1.8 : 2.8;
     this.launchBall(p, dirX * power, vy, dirZ * power, aimYaw);
@@ -1001,6 +1040,16 @@ export class MatchSimulation {
       if (dist <= TACKLE_REACH) {
         tackler.tackleHit = true;
 
+        // Iron Shield deflects slide tackles!
+        if (victim.activeBuff === 'shield') {
+          tackler.tackleTimer = 0;
+          tackler.recoveryTimer = TACKLE_RECOVERY_BEHIND;
+          tackler.vx = -tackler.tackleDirX * 5.0;
+          tackler.vz = -tackler.tackleDirZ * 5.0;
+          this.events.push({ type: 'catch', playerId: victim.id, team: victim.team, x: victim.x, z: victim.z });
+          return;
+        }
+
         // Check if tackling from behind
         const victimFwdX = Math.cos(victim.yaw);
         const victimFwdZ = Math.sin(victim.yaw);
@@ -1045,27 +1094,27 @@ export class MatchSimulation {
     }
   }
 
-  private startKeeperDive(p: SimPlayer, dive: DiveDirection, aimYaw: number): void {
+  private startKeeperDive(p: SimPlayer, dive: DiveDirection, facingYaw: number): void {
     p.diveDir = dive;
     p.diveTimer = GK_DIVE_DURATION;
     p.diveCooldown = GK_DIVE_COOLDOWN;
     p.chargeType = 'none';
     p.chargeTime = 0;
 
-    // 1 = left, 2 = up, 3 = right relative to keeper's aimYaw
+    // 1 = left, 2 = front/up, 3 = right relative to keeper's facingYaw
     if (dive === 1) {
-      p.diveDirX = Math.sin(aimYaw);
-      p.diveDirZ = -Math.cos(aimYaw);
+      p.diveDirX = Math.sin(facingYaw);
+      p.diveDirZ = -Math.cos(facingYaw);
       p.vy = GK_DIVE_UP_VY * 0.55;
     } else if (dive === 3) {
-      p.diveDirX = -Math.sin(aimYaw);
-      p.diveDirZ = Math.cos(aimYaw);
+      p.diveDirX = -Math.sin(facingYaw);
+      p.diveDirZ = Math.cos(facingYaw);
       p.vy = GK_DIVE_UP_VY * 0.55;
     } else {
-      // Dive up / slightly forward
-      p.diveDirX = Math.cos(aimYaw) * 0.25;
-      p.diveDirZ = Math.sin(aimYaw) * 0.25;
-      p.vy = GK_DIVE_UP_VY;
+      // Dive front / up based on where keeper is facing
+      p.diveDirX = Math.cos(facingYaw) * 0.85;
+      p.diveDirZ = Math.sin(facingYaw) * 0.85;
+      p.vy = GK_DIVE_UP_VY * 0.85;
     }
     this.events.push({ type: 'dive', playerId: p.id, team: p.team });
   }
@@ -1082,11 +1131,14 @@ export class MatchSimulation {
   }
 
   private resolvePlayerCollisions(): void {
-    const list = Array.from(this.players.values());
+    const list = this.playerListScratch;
+    list.length = 0;
+    for (const p of this.players.values()) list.push(p);
     const minDist = PLAYER_RADIUS * 2;
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
-        const a = list[i]!;
+    const len = list.length;
+    for (let i = 0; i < len; i++) {
+      const a = list[i]!;
+      for (let j = i + 1; j < len; j++) {
         const b = list[j]!;
         const dx = b.x - a.x;
         const dz = b.z - a.z;
@@ -1355,42 +1407,42 @@ export class MatchSimulation {
         team: p.team,
         role: p.role,
         isBot: p.isBot,
-        x: p.x,
-        y: p.y,
-        z: p.z,
-        vx: p.vx,
-        vz: p.vz,
-        yaw: p.yaw,
-        stamina: p.stamina,
+        x: r3(p.x),
+        y: r3(p.y),
+        z: r3(p.z),
+        vx: r3(p.vx),
+        vz: r3(p.vz),
+        yaw: r3(p.yaw),
+        stamina: r3(p.stamina),
         hasBall: p.hasBall,
         chargeType: p.chargeType,
-        chargeRatio,
-        curveRatio: p.chargeCurve,
-        tackleTimer: p.tackleTimer,
-        recoveryTimer: p.recoveryTimer,
-        tackleCooldown: p.tackleCooldown,
-        skillTimer: p.skillTimer,
-        skillCooldown: p.skillCooldown,
-        diveTimer: p.diveTimer,
+        chargeRatio: r3(chargeRatio),
+        curveRatio: r3(p.chargeCurve),
+        tackleTimer: r3(p.tackleTimer),
+        recoveryTimer: r3(p.recoveryTimer),
+        tackleCooldown: r3(p.tackleCooldown),
+        skillTimer: r3(p.skillTimer),
+        skillCooldown: r3(p.skillCooldown),
+        diveTimer: r3(p.diveTimer),
         diveDir: p.diveDir,
-        diveCooldown: p.diveCooldown,
-        gkHoldTimer: p.gkHoldTimer,
+        diveCooldown: r3(p.diveCooldown),
+        gkHoldTimer: r3(p.gkHoldTimer),
         activeBuff: p.activeBuff,
         stats: { ...p.stats },
       });
     }
 
     const ball: BallSnapshot = {
-      x: bp.x,
-      y: bp.y,
-      z: bp.z,
-      vx: bv.x,
-      vy: bv.y,
-      vz: bv.z,
-      qx: br.x,
-      qy: br.y,
-      qz: br.z,
-      qw: br.w,
+      x: r3(bp.x),
+      y: r3(bp.y),
+      z: r3(bp.z),
+      vx: r3(bv.x),
+      vy: r3(bv.y),
+      vz: r3(bv.z),
+      qx: r3(br.x),
+      qy: r3(br.y),
+      qz: r3(br.z),
+      qw: r3(br.w),
       ownerId: this.ballOwnerId,
       lastTouchTeam: this.lastTouchTeam,
     };
@@ -1439,7 +1491,7 @@ export class MatchSimulation {
     this.powerupSpawnTimer -= dt;
     if (this.powerupSpawnTimer <= 0 && this.powerups.length < 2) {
       this.powerupSpawnTimer = 10.0;
-      const types: PowerupType[] = ['speed', 'power_shot', 'freeze_grief', 'magnet_grief'];
+      const types: PowerupType[] = ['speed', 'power_shot', 'freeze_grief', 'magnet_grief', 'shield'];
       const type = types[Math.floor(Math.random() * types.length)]!;
       const x = (Math.random() * 2 - 1) * (PITCH_HALF_LENGTH - 7);
       const z = (Math.random() * 2 - 1) * (PITCH_HALF_WIDTH - 4);
@@ -1474,6 +1526,9 @@ export class MatchSimulation {
     } else if (type === 'power_shot') {
       picker.activeBuff = 'power_shot';
       picker.buffTimer = 10.0;
+    } else if (type === 'shield') {
+      picker.activeBuff = 'shield';
+      picker.buffTimer = 7.0;
     } else if (type === 'freeze_grief') {
       for (const opp of this.players.values()) {
         if (opp.team === picker.team) continue;
